@@ -309,6 +309,82 @@ main::-webkit-scrollbar-thumb {
 .msg.self .refs { justify-content: flex-end; }
 .msg.self .dialog-card { text-align: left; }
 
+/* Message actions: invisible until the row is hovered or focused, so the thread
+   stays readable. Touch devices get them on tap via :focus-within. */
+.msg-acts {
+  display: flex;
+  gap: 4px;
+  margin-top: 5px;
+  opacity: 0;
+  transition: opacity .14s ease;
+}
+.msg:hover .msg-acts,
+.msg:focus-within .msg-acts { opacity: 1; }
+
+.msg-act {
+  appearance: none;
+  border: 1px solid var(--line);
+  background: rgba(255, 255, 255, .02);
+  color: var(--text-dim);
+  font-size: 11px;
+  font-family: var(--mono);
+  line-height: 1;
+  padding: 4px 8px;
+  border-radius: 6px;
+  cursor: pointer;
+}
+.msg-act:hover { color: var(--text); border-color: var(--line-strong); background: rgba(29, 155, 240, .08); }
+.msg-act:focus-visible { outline: 2px solid var(--cyan); outline-offset: 1px; }
+
+/* Reply quote: a pointer to the original, never a copy of it. */
+.reply-quote {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+  margin: 0 0 6px;
+  padding: 3px 8px;
+  border-left: 2px solid var(--cyan);
+  border-radius: 0 6px 6px 0;
+  background: rgba(29, 155, 240, .06);
+  font-size: 11.5px;
+  min-width: 0;
+}
+.reply-quote .rq-who { color: var(--c, var(--cyan)); font-weight: 600; flex: 0 0 auto; }
+.reply-quote .rq-text {
+  color: var(--text-faint);
+  min-width: 0;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+
+/* Reply composer bar: sits above the input, shows what is being answered. */
+.reply-bar {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  padding: 6px 10px;
+  margin-bottom: 6px;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: rgba(29, 155, 240, .05);
+  font-size: 11.5px;
+}
+.reply-bar .rb-label { color: var(--text-faint); font-family: var(--mono); }
+.reply-bar .rb-who { color: var(--cyan); font-weight: 600; }
+.reply-bar .rb-x {
+  margin-left: auto;
+  appearance: none;
+  border: 0;
+  background: transparent;
+  color: var(--text-faint);
+  font-size: 15px;
+  line-height: 1;
+  cursor: pointer;
+  padding: 0 2px;
+}
+.reply-bar .rb-x:hover { color: var(--text); }
+
 /* markdown */
 .bubble > :first-child { margin-top: 0; }
 .bubble > :last-child { margin-bottom: 0; }

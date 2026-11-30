@@ -26,6 +26,7 @@ const store = createStore({
   dialogs: {},
   panelOpen: localStorage.getItem('hub.panel') === '1',
   surface: 'docs',
+  replyTo: null,
 });
 const state = store.data; // reads stay plain; writes go through store.set()
 
@@ -248,6 +249,8 @@ function messageEl(m) {
   if (m.truncated) article.dataset.truncated = '1';
   if (m.kind && m.kind !== 'chat') article.dataset.kind = m.kind;
 
+  const quoted = m.replyTo ? replyQuote(m.replyTo) : '';
+
   article.innerHTML = `
     ${avHtml}
     <div class="body">
@@ -257,16 +260,111 @@ function messageEl(m) {
         ${m.question == null ? '' : `<span class="role q-tag">Q${Number(m.question) + 1}</span>`}
         <time class="time" datetime="${new Date(m.ts).toISOString()}">${timeOf(m.ts)}</time>
       </div>
-      <div class="bubble">${renderMarkdown(m.text)}</div>
+      <div class="bubble">${quoted}${renderMarkdown(m.text)}</div>
       ${renderImages(m.images)}
       ${m.refs && m.refs.length ? `<div class="refs">${m.refs.map(refChip).join('')}</div>` : ''}
+      <div class="msg-acts" role="group" aria-label="消息操作">
+        <button type="button" class="msg-act" data-act="copy" title="复制这条消息">复制</button>
+        <button type="button" class="msg-act" data-act="reply" title="回复这条消息">回复</button>
+      </div>
     </div>`;
 
   if (m.dialog) {
     const live = state.dialogs[m.dialog.id] || m.dialog;
     article.querySelector('.body').appendChild(dialogCard(live));
   }
+
+  // Copy / reply. Kept as one delegated handler per message so the buttons
+  // stay inert until hover brings them in (and on touch, until tapped).
+  const acts = article.querySelector('.msg-acts');
+  acts.addEventListener('click', (e) => {
+    const btn = e.target.closest('.msg-act');
+    if (!btn) return;
+    if (btn.dataset.act === 'copy') copyMessage(m);
+    else if (btn.dataset.act === 'reply') startReply(m);
+  });
+
   return article;
+}
+
+/**
+ * The quoted block shown above a reply: who said it, and the opening of what
+ * they said. The original stays the single source of truth - this is a pointer,
+ * not a copy.
+ */
+/**
+ * The quoted block above a reply. The original message element is still in the
+ * DOM (the thread is never trimmed mid-session), so the quote reads straight
+ * from it instead of keeping a second copy of every message in memory.
+ */
+function replyQuote(replyToId) {
+  const el0 = document.getElementById('m' + replyToId);
+  if (!el0) return '';
+  const whoName = el0.querySelector('.meta .who');
+  const bubble = el0.querySelector('.bubble');
+  if (!whoName || !bubble) return '';
+  const color = (whoName.getAttribute('style') || '').replace(/^--c:\s*/, '');
+  const preview = (bubble.textContent || '').replace(/\s+/g, ' ').trim().slice(0, 60);
+  return '<div class="reply-quote">'
+    + '<span class="rq-who" style="--c:' + escapeHtml(color) + '">' + escapeHtml(whoName.textContent || '') + '</span>'
+    + '<span class="rq-text">' + escapeHtml(preview) + (preview.length >= 60 ? '…' : '') + '</span>'
+    + '</div>';
+}
+
+async function copyMessage(m) {
+  const text = String(m.text || '');
+  try {
+    await navigator.clipboard.writeText(text);
+    toast('已复制');
+  } catch {
+    // Clipboard API needs a secure context; fall back to a temporary textarea
+    // so the button still works over plain http on the overlay network.
+    const ta = document.createElement('textarea');
+    ta.value = text;
+    ta.style.position = 'fixed';
+    ta.style.opacity = '0';
+    document.body.appendChild(ta);
+    ta.select();
+    try { document.execCommand('copy'); toast('已复制'); }
+    catch { toast('复制失败，请手动选择'); }
+    ta.remove();
+  }
+}
+
+/**
+ * Reply: drop "@<name> " into the composer and remember which message this
+ * answers, so the recipient sees the quote and the hub can pass replyTo on.
+ */
+function startReply(m) {
+  const who = whoOf(m.from);
+  const at = '@' + (who.name || m.from) + ' ';
+  const box = el.input;
+  const cur = box.value;
+  box.value = cur.startsWith(at) ? cur : at + cur.replace(/^@[^\s]+\s*/, '');
+  box.focus();
+  box.setSelectionRange(box.value.length, box.value.length);
+  store.set({ replyTo: m.id });
+  renderReplyBar();
+  autosize();
+}
+
+function renderReplyBar() {
+  let bar = document.getElementById('replyBar');
+  const id = state.replyTo;
+  if (!id) { if (bar) bar.remove(); return; }
+  const src = document.getElementById('m' + id);
+  if (!src) { store.set({ replyTo: null }); if (bar) bar.remove(); return; }
+  if (!bar) {
+    bar = document.createElement('div');
+    bar.id = 'replyBar';
+    bar.className = 'reply-bar';
+    document.querySelector('.composer').prepend(bar);
+  }
+  const who = src.querySelector('.meta .who');
+  bar.innerHTML = '<span class="rb-label">回复</span>'
+    + '<span class="rb-who">' + escapeHtml(who ? who.textContent : '') + '</span>'
+    + '<button type="button" class="rb-x" aria-label="取消回复">×</button>';
+  bar.querySelector('.rb-x').onclick = () => { store.set({ replyTo: null }); renderReplyBar(); };
 }
 
 const refChip = (r) => `<span class="ref">📎 ${escapeHtml(r.title || r.id || '')}</span>`;
@@ -1094,6 +1192,7 @@ async function send() {
         room: state.room, from: state.me, text,
         refs: state.pendingRefs,
         images: state.pendingImages,
+        ...(state.replyTo ? { replyTo: state.replyTo } : {}),
       }),
     });
     if (!r.ok) {
@@ -1102,7 +1201,8 @@ async function send() {
     }
     el.input.value = '';
     clearPendingRefs();
-    store.set({ pendingImages: [] });
+    store.set({ pendingImages: [], replyTo: null });
+    renderReplyBar();
     renderPendingImages();
     autosize();
     el.input.focus();
