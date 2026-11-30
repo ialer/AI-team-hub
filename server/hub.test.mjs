@@ -29,9 +29,9 @@ function makeHub({ deliver = true, limit } = {}) {
     log: { line() {} },
     messages,
     registry: {
-      get: (id) => ({ id, name: id, enabled: true, mode: 'connector' }),
+      get: (id) => ROSTER.find((a) => a.id === id) || { id, name: id, enabled: true, mode: 'connector' },
       publicView: () => ({}),
-      list: () => [],
+      list: () => ROSTER,
       sessionFor: () => null,
     },
     sse: { broadcast() {} },
@@ -41,6 +41,11 @@ function makeHub({ deliver = true, limit } = {}) {
   hub.setWsSender((id, payload) => { delivered.push({ id, payload }); return deliver; });
   return { hub, delivered, queued };
 }
+
+const ROSTER = [
+  { id: 'a', name: '甲', enabled: true, mode: 'connector' },
+  { id: 'b', name: '乙', enabled: true, mode: 'connector' },
+];
 
 const msg = (id) => ({ id, room: 'team', from: 'human', text: `@a m${id}`, mentions: ['a'], ts: Date.now() });
 
@@ -83,4 +88,38 @@ test('a poll-mode agent gets the queued wake through the poll queue', () => {
   hub.clearInFlight('a', 'replied');
   assert.equal(queued.length, 2, 'both travelled via the poll queue');
   assert.deepEqual(queued.map((q) => q.payload.msgId), [1, 2]);
+});
+
+
+test('a multi-mention message delivers only the addressed slice', () => {
+  const { hub } = makeHub();
+  const message = {
+    id: 900, room: 'team', from: 'human', ts: Date.now(),
+    text: '@a 第一件事\n@b 第二件事',
+    mentions: ['a', 'b'],
+  };
+  const pa = hub.buildWakePayload({ id: 'a' }, message);
+  const pb = hub.buildWakePayload({ id: 'b' }, message);
+
+  assert.equal(pa.text, '第一件事');
+  assert.equal(pa.addressedTo, 'a');
+  assert.equal(pa.fullText, message.text, 'the original stays available');
+
+  assert.equal(pb.text, '第二件事');
+  assert.equal(pb.addressedTo, 'b');
+});
+
+test('a single-mention payload is unchanged (no slice, no fullText)', () => {
+  const { hub } = makeHub();
+  const message = { id: 901, room: 'team', from: 'human', ts: Date.now(), text: '@a 只有一件事', mentions: ['a'] };
+  const pa = hub.buildWakePayload({ id: 'a' }, message);
+  assert.equal(pa.text, '@a 只有一件事');
+  assert.equal(pa.addressedTo, undefined);
+  assert.equal(pa.fullText, undefined);
+});
+
+test('replyTo is carried through to the woken agent', () => {
+  const { hub } = makeHub();
+  const message = { id: 902, room: 'team', from: 'human', ts: Date.now(), text: '@a 回复你', mentions: ['a'], replyTo: 42 };
+  assert.equal(hub.buildWakePayload({ id: 'a' }, message).replyTo, 42);
 });

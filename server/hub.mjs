@@ -9,6 +9,7 @@
  * to the agent itself (connector / long poll).
  */
 import { createMentionResolver, stripMentions } from './mentions.mjs';
+import { parseSegments, isMultiAddress } from './addressing.mjs';
 import { getAdapter } from './adapters/index.mjs';
 import { EventEmitter } from 'node:events';
 
@@ -56,7 +57,7 @@ export class Hub {
    * Append a message, broadcast it, and wake whoever was mentioned.
    * @returns the stored message
    */
-  say({ room, from, text, refs = [], images = [], kind = 'chat', dialog = null, origin = 'user', taskId = null, threadId = null }) {
+  say({ room, from, text, refs = [], images = [], kind = 'chat', dialog = null, origin = 'user', taskId = null, threadId = null, replyTo = null }) {
     const body = String(text || '').trim();
     if (!body && !dialog) throw new Error('empty message');
 
@@ -260,16 +261,31 @@ export class Hub {
     }
   }
 
-  /** Context an agent receives alongside the mention. */
+  /**
+   * Context an agent receives alongside the mention.
+   *
+   * When one message addresses several agents, `text` carries only this
+   * agent's slice so it does not have to work out which half was meant for it.
+   * `fullText` keeps the original for anyone who wants the wider picture, and
+   * a single-mention message is delivered exactly as before.
+   */
   buildWakePayload(agent, message) {
     const context = this.messages.tail(message.room, this.config.contextWindow);
+    const mentions = message.mentions || [];
+    const segments = isMultiAddress(mentions)
+      ? parseSegments(message.text, mentions, this.registry.list())
+      : [];
+    const mine = segments.find((s) => s.agentId === agent.id);
     return {
       msgId: message.id,
       room: message.room,
       from: message.from,
-      text: message.text,
+      text: mine ? mine.text : message.text,
       ts: message.ts,
-      mentions: message.mentions,
+      mentions,
+      addressedTo: mine ? agent.id : undefined,
+      fullText: mine ? message.text : undefined,
+      replyTo: message.replyTo || undefined,
       refs: message.refs || [],
       sessionId: this.registry.sessionFor(agent.id),
       context: context.map((m) => ({

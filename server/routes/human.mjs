@@ -90,6 +90,7 @@ export function createHumanRoutes(ctx) {
         dialog: body.dialog || null,
         taskId: body.taskId || null,
         threadId: body.threadId || null,
+        replyTo: body.replyTo || null,
       });
       sendJson(res, 200, { ok: true, message });
       return true;
