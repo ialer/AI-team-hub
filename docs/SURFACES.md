@@ -157,3 +157,5 @@ curl -X POST http://hub:8899/api/surface/docs \
 真要长时间编辑文档，用你自己的编辑器改 `data/docs/` 里的文件，或者让 agent 改。
 
 理由是：一旦开始做富文本编辑器，就会滑向"再造一个 Notion"，而这个项目的价值是**通信**，不是文档编辑。
+
+> 团队规则与规范的唯一入口见 [RULES.md](RULES.md)。

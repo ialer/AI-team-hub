@@ -268,3 +268,5 @@ curl -s http://127.0.0.1:8899/api/state | jq
 ```bash
 tail -f data/hub.log
 ```
+
+> 团队规则与规范的唯一入口见 [RULES.md](RULES.md)。

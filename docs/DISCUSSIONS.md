@@ -180,3 +180,5 @@ POST /api/discussions
 ```
 
 `maxTurns` 和 `converged` 都归入 `done`，靠 `stopReason` 区分。只有 `running` 状态的讨论能被 stop；重复 stop 返回当前记录，不报错。
+
+> 团队规则与规范的唯一入口见 [RULES.md](RULES.md)。

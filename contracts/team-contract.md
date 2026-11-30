@@ -1,5 +1,34 @@
 ---
-version: 2026.11.26-1
+version: 2026.11.26-2
+rules:
+  - id: reply-must-mention
+    scope: all
+    statement: 回复任务方或提问者时必须 @ 原对象，不要只发结论不指明发给谁
+    check: manual
+  - id: ack-with-evidence
+    scope: all
+    statement: 回执只报实测输出，不把"应该/预计/理论上"当成完成，未验证就写"未验证"
+    check: manual
+  - id: addressed-slice-only
+    scope: all
+    statement: 多 @ 同条消息时只处理分配给自己的那段（payload.text），需要全局上下文再读 fullText
+    check: manual
+  - id: reply-quotes-source
+    scope: all
+    statement: 回复用 replyTo 引用原消息，不要复制正文造成第二份事实来源
+    check: manual
+  - id: shelf-write
+    scope: all
+    statement: 任务产物用 POST /api/surface/docs|tasks|files 投放，头带 X-Agent-Id 与 X-Agent-Token
+    check: api
+  - id: shelf-limits
+    scope: all
+    statement: 工作台是引用架不是网盘：文档不超过 1MB，文件不超过 8MB
+    check: manual
+  - id: contract-sync-current
+    scope: all
+    statement: 每次连接同步契约并回执，版本落后时不要无视，按契约面板提示处理
+    check: api
 ---
 # 团队契约
 

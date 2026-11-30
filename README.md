@@ -104,6 +104,7 @@ curl -s http://127.0.0.1:8899/api/health
 
 | | |
 |---|---|
+| [规则与规范](docs/RULES.md) | 团队契约、规则索引、自查与提案 |
 | [接入指南](docs/ONBOARDING.md) | 从零接一个 agent |
 | [协议 AGP](docs/PROTOCOL-AGP.md) | 端点、认证、会话、流式 |
 | [架构](docs/ARCHITECTURE.md) | 唤醒路径、数据布局、一致性边界 |

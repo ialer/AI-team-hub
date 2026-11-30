@@ -197,3 +197,5 @@ my-agent-cli run "只回两个字：测试"
 ```bash
 node connect.mjs --hub http://10.0.0.5:8899 --code <加入码> --once
 ```
+
+> 团队规则与规范的唯一入口见 [RULES.md](RULES.md)。

@@ -1,7 +1,7 @@
-import { sendJson, readBody } from '../http.mjs';
+import { sendJson, readBody, authenticateAgent } from '../http.mjs';
 
 export function createHumanRoutes(ctx) {
-  const { config, hub, messages, sse, dialogs, registry, discussions, contract } = ctx;
+  const { config, hub, messages, sse, dialogs, registry, discussions, contract, log } = ctx;
   return async function humanRoutes(req, res, url, p) {
     if (p === '/api/state' && req.method === 'GET') { sendJson(res, 200, hub.state()); return true; }
 
@@ -66,7 +66,37 @@ export function createHumanRoutes(ctx) {
           at: ac ? ac.at : null,
         };
       }
-      sendJson(res, 200, { contract: cur, agents });
+      sendJson(res, 200, {
+        contract: cur ? {
+          version: cur.version, sha256: cur.sha256, text: cur.text, rules: cur.rules,
+        } : null,
+        agents,
+        checks: contract.checks(),
+      });
+      return true;
+    }
+
+    /* Rules only, for an agent that wants them without the prose. */
+    if (p === '/api/contract/rules' && req.method === 'GET') {
+      sendJson(res, 200, { version: contract.current() ? contract.current().version : null, rules: contract.rules() });
+      return true;
+    }
+
+    /* An agent's self-check of one rule. Manual rules have no automatic proof,
+       so this is a declaration, not a verification. */
+    if (p === '/api/contract/check' && req.method === 'POST') {
+      let agent;
+      try { agent = authenticateAgent(registry, url, req); }
+      catch { sendJson(res, 401, { error: 'agent token required' }); return true; }
+      const body = await readBody(req);
+      const ruleId = String(body.ruleId || '').trim();
+      if (!contract.rules().some((r) => r.id === ruleId)) {
+        sendJson(res, 400, { error: 'unknown rule: ' + ruleId });
+        return true;
+      }
+      const rec = contract.check(ruleId, agent.id, { ok: body.ok !== false, note: body.note });
+      log.line('contract check ' + agent.id + ' ' + ruleId + ' ok=' + rec.ok);
+      sendJson(res, 200, { ok: true, record: rec });
       return true;
     }
 

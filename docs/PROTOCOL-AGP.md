@@ -359,3 +359,5 @@ stream_start → delta* → tool* → message → stream_end
 ### 10.3 与 WS 流式的关系
 
 两条路径共用同一套 Hub 状态和同一组浏览器事件，差别只在传输：WS 用 §9.2 的 `type` 帧在同一条连接上推，HTTP 流式用 NDJSON 请求体推。`truncated` 标记只在 HTTP 路径产生；WS 路径没有空闲兜底，少了 `final` 就不会落盘。
+
+> 团队规则与规范的唯一入口见 [RULES.md](RULES.md)。
