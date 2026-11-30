@@ -240,6 +240,15 @@ jobs:
 
       - name: Surfaces accept writes behind an admin token
         run: |
+          cat > config.json <<'EOF'
+          {
+            "host": "127.0.0.1",
+            "port": 8899,
+            "adminToken": "ci-test-token",
+            "wakeTimeout": 30,
+            "agents": []
+          }
+          EOF
           node server/index.mjs &
           HUB_PID=$!
           trap "kill $HUB_PID" EXIT
