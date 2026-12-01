@@ -53,16 +53,6 @@ function parseArgv(argv) {
     else if (!out.config && !a.startsWith('-')) out.config = a;
   }
   return out;
-};
-  for (let i = 0; i < argv.length; i++) {
-    const a = argv[i];
-    if (a === '--config' || a === '-c') out.config = argv[++i];
-    else if (a === '--once') out.once = true;
-    else if (a === '--verbose' || a === '-v') out.verbose = true;
-    else if (a === '--help' || a === '-h') out.help = true;
-    else if (!out.config && !a.startsWith('-')) out.config = a;
-  }
-  return out;
 }
 
 function usage() {
