@@ -123,8 +123,27 @@ test('the worktree convention is discoverable, including that the name is not a 
   assert.equal(m.endpoints.meta.worktree, '/api/worktree');
 });
 
-test('the manifest only points at documents that actually exist', () => {
+test('every document the manifest points at actually exists', () => {
   const m = buildManifest({ version: '1.0.0', pollTimeout: 1, streamIdleTimeout: 1, contextWindow: 1, wakeTimeout: 1 });
-  const target = fileURLToPath(new URL('../' + m.scheduler.explained, import.meta.url));
-  assert.ok(fs.existsSync(target), `manifest points at a missing doc: ${m.scheduler.explained}`);
+
+  const referenced = [];
+  const walk = (node) => {
+    if (!node || typeof node !== 'object') return;
+    if (typeof node.explained === 'string') referenced.push(node.explained);
+    for (const v of Object.values(node)) walk(v);
+  };
+  walk(m);
+
+  assert.ok(referenced.length >= 2, 'scheduler and worktree both document themselves');
+  for (const rel of referenced) {
+    const target = fileURLToPath(new URL('../' + rel, import.meta.url));
+    assert.ok(fs.existsSync(target), `manifest points at a missing doc: ${rel}`);
+  }
+});
+
+test('the worktree entry states where it does not apply', () => {
+  const m = buildManifest({ version: '1.0.0', pollTimeout: 1, streamIdleTimeout: 1, contextWindow: 1, wakeTimeout: 1 });
+  // Someone will otherwise "fix" this by making the hub send a path again.
+  assert.match(m.worktree.doesNotApplyTo, /docker exec/);
+  assert.match(m.worktree.doesNotApplyTo, /isolation boundary/);
 });

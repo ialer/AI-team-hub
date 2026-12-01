@@ -135,6 +135,9 @@ export function buildManifest(config) {
       // because the hub cannot know where that machine keeps its files.
       publishedName: 'the agent id',
       connectorPath: '~/.ath/worktrees/<agentId>',
+      explained: 'docs/WORKTREE.md',
+      appliesTo: 'drivers that run on the connector machine',
+      doesNotApplyTo: 'docker exec drivers — the container is already the isolation boundary',
       note: 'a hub-side absolute path would not exist on a remote connector',
     },
   }
