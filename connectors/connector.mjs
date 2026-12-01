@@ -42,7 +42,18 @@ function writeContractFile(contract) {
 
 /* ── argv ─────────────────────────────────────────────── */
 function parseArgv(argv) {
-  const out = { once: false, verbose: false, config: null, help: false };
+  const out = { once: false, verbose: false, config: null, help: false, workspace: null };
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i];
+    if (a === '--config' || a === '-c') out.config = argv[++i];
+    else if (a === '--workspace' || a === '-w') out.workspace = argv[++i];
+    else if (a === '--once') out.once = true;
+    else if (a === '--verbose' || a === '-v') out.verbose = true;
+    else if (a === '--help' || a === '-h') out.help = true;
+    else if (!out.config && !a.startsWith('-')) out.config = a;
+  }
+  return out;
+};
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--config' || a === '-c') out.config = argv[++i];
@@ -201,6 +212,18 @@ async function main() {
   const driver = getAdapter(driverId);
   if (!driver) throw new Error(`unknown driver "${driverId}" — available: ${listAdapters().map((a) => a.id).join(', ')}`);
 
+  // 【新增】切换到工作区目录
+  const workspacePath = args.workspace || cfg.workspace;
+  if (!workspacePath) {
+    console.error('workspace path is required — use --workspace <path> or config.workspace');
+    process.exit(2);
+  }
+  if (!fs.existsSync(workspacePath)) {
+    fs.mkdirSync(workspacePath, { recursive: true });
+  }
+  process.chdir(workspacePath);
+  log(`workspace: ${process.cwd()}`);
+
   const log = makeLog(args.verbose);
   log(`connector up — agent=${agentId} driver=${driverId} hub=${hubBase}`);
 
@@ -339,6 +362,10 @@ async function main() {
   }
 }
 
+main().catch((e) => {
+  console.error(`fatal: ${e.stack || e.message}`);
+  process.exit(1);
+});
 main().catch((e) => {
   console.error(`fatal: ${e.stack || e.message}`);
   process.exit(1);

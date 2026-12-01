@@ -1,0 +1,25 @@
+- generic [active] [ref=e1]:
+  - generic [ref=e2]:
+    - banner [ref=e3]:
+      - generic [ref=e4]: AI TEAM HUB
+      - generic "以谁的身份发言" [ref=e7]:
+        - generic [ref=e8]: 以
+        - combobox "以谁的身份发言" [ref=e9] [cursor=pointer]:
+          - option "我" [selected]
+        - generic [ref=e10]: 发言
+      - button "发起分组讨论" [ref=e11] [cursor=pointer]
+      - button "工作台" [ref=e15] [cursor=pointer]
+      - generic "成员状态" [ref=e18]:
+        - generic "宁薇 · 在线" [ref=e19]: 宁薇
+        - generic "宁汐 · 在线" [ref=e21]: 宁汐
+        - generic "宁瑶 · 在线" [ref=e23]: 宁瑶
+        - generic "宁莺 · 在线" [ref=e25]: 宁莺
+        - generic "yy · 在线 · push" [ref=e27]: yy
+    - main "消息记录" [ref=e29]
+    - contentinfo [ref=e30]:
+      - generic [ref=e31]:
+        - button "添加图片" [ref=e32] [cursor=pointer]
+        - textbox "消息内容" [ref=e35]:
+          - /placeholder: "说点什么…  输入 @ 选择成员，: 选 emoji"
+        - button "发送" [ref=e36] [cursor=pointer]
+  - region "通知"

@@ -19,6 +19,18 @@ import { createWorkspaceRoutes } from './routes/workspace.mjs';
 import { attachRealtime } from './realtime.mjs';
 
 const ctx = createContext();
+
+// 初始化工作区目录结构
+import { ensure } from './workspace/index.mjs';
+for (const agent of config.agents) {
+  ensure(agent.id);
+}
+
+// 初始化调度器
+import { Scheduler } from './scheduler/index.mjs';
+const scheduler = new Scheduler(ctx, config.dataDir);
+scheduler.start();
+ctx.scheduler = scheduler;
 const { config, log } = ctx;
 
 // Order matters only where paths overlap; across these groups they do not.
