@@ -217,6 +217,22 @@ async function main() {
   const auth = { 'X-Agent-Id': agentId, 'X-Agent-Token': token };
   let sessionId = cfg.sessionId || '';
 
+  // Token usage this conversation has accumulated. The driver reports it per
+  // turn; adding it up is what turns "the session feels long" into a number the
+  // hub can act on. Kept on disk so a connector restart does not reset it.
+  const usageFile = path.join(os.homedir(), '.ath', 'usage', agentId + '.json');
+  let usage = { total: 0, turns: 0 };
+  try { usage = { total: 0, turns: 0, ...JSON.parse(fs.readFileSync(usageFile, 'utf8')) }; } catch { /* first run */ }
+  const addUsage = (u) => {
+    if (!u) return;
+    usage.total += Number(u.totalTokens) || 0;
+    usage.turns += 1;
+    try {
+      fs.mkdirSync(path.dirname(usageFile), { recursive: true });
+      fs.writeFileSync(usageFile, JSON.stringify(usage, null, 2), 'utf8');
+    } catch { /* a counter is not worth failing a turn over */ }
+  };
+
   const api = async (pathname, init = {}, timeoutMs = 30_000) => {
     const res = await fetch(hubBase + pathname, { ...init, headers: { ...init.headers, 'X-ATH-Proto': '1' }, signal: AbortSignal.timeout(timeoutMs) });
     const text = await res.text();
@@ -228,7 +244,7 @@ async function main() {
   const hello = await api('/api/agent/hello', {
     method: 'POST',
     headers: { ...auth, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sessionId }),
+    body: JSON.stringify({ sessionId, sessionTokens: usage.total }),
   });
   if (hello.sessionId) sessionId = hello.sessionId;
   if (!worktreePath && hello.worktree) {
@@ -341,11 +357,12 @@ async function main() {
         },
       });
       if (result.sessionId) sessionId = result.sessionId;
+      addUsage(result.usage);
 
       await api('/api/agent/reply', {
         method: 'POST',
         headers: { ...auth, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ msgId: ev.msgId, text: result.text, sessionId }),
+        body: JSON.stringify({ msgId: ev.msgId, text: result.text, sessionId, sessionTokens: usage.total }),
       });
       log(`reply #${ev.msgId} sent (${String(result.text || '').length} chars, ${Date.now() - started}ms)`);
     } catch (e) {

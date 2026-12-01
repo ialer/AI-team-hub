@@ -37,6 +37,7 @@ export function createAgentRoutes(ctx) {
         msgId: body.msgId,
         text: body.text,
         sessionId: body.sessionId,
+        sessionTokens: body.sessionTokens,
       });
       if (body.sessionId) sessions.set(agent.id, body.sessionId);
       sendJson(res, 200, { ok: true, message });
@@ -66,6 +67,23 @@ export function createAgentRoutes(ctx) {
         },
         hub: { version: config.version || '0.0.0', proto: PROTO, transports: { poll: true, sse: true, ws: true } },
         limits: { pollTimeoutSec: config.pollTimeout, wakeTimeoutSec: config.wakeTimeout },
+        // How long this conversation has run. A connector that never reports
+        // usage leaves this at zero, which reads as "unknown", not "empty".
+        session: (() => {
+          const tokens = registry.sessionTokensFor(agent.id);
+          const budget = Number(config.sessionTokenBudget) || 0;
+          const ratio = budget > 0 ? tokens / budget : 0;
+          const warnAt = Number(config.sessionWarnRatio) || 0.7;
+          return {
+            tokens,
+            budget,
+            ratio: Number(ratio.toFixed(3)),
+            advice: tokens > 0 && ratio >= warnAt ? 'wrap-up' : 'ok',
+            hint: tokens > 0 && ratio >= warnAt
+              ? '本轮会话已接近预算：把当前任务写进工作台（POST /api/surface/docs），再开新会话接上。'
+              : null,
+          };
+        })(),
       });
       return true;
     }
@@ -73,9 +91,9 @@ export function createAgentRoutes(ctx) {
     if (p === '/api/agent/hello' && req.method === 'POST') {
       const body = await readBody(req);
       const agent = authenticateAgent(registry, new URL(req.url, 'http://x'), req);
-      if (body.sessionId) {
-        registry.markSeen(agent.id, { online: true, sessionId: body.sessionId });
-        sessions.set(agent.id, body.sessionId);
+      if (body.sessionId || body.sessionTokens) {
+        registry.markSeen(agent.id, { online: true, sessionId: body.sessionId, sessionTokens: body.sessionTokens });
+        if (body.sessionId) sessions.set(agent.id, body.sessionId);
       }
       sendJson(res, 200, {
         ok: true,

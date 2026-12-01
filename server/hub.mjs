@@ -110,9 +110,9 @@ export class Hub {
   }
 
   /** An agent posts a reply (connector path). */
-  reply({ agentId, msgId, text, sessionId }) {
+  reply({ agentId, msgId, text, sessionId, sessionTokens }) {
     if (!this.registry.get(agentId)) throw new Error(`unknown agent ${agentId}`);
-    if (sessionId) this.registry.markSeen(agentId, { online: true, sessionId });
+    if (sessionId || sessionTokens) this.registry.markSeen(agentId, { online: true, sessionId, sessionTokens });
 
     this.clearInFlight(agentId, 'replied');
 

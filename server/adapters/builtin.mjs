@@ -68,6 +68,14 @@ function parseNdjson(raw, { textField = 'text', sessionField = 'sessionId' } = {
   let text = '';
   let sessionId = '';
   let error = '';
+  // Token usage the driver reports for this turn. The connector accumulates it
+  // into a per-agent counter so the hub can say "this conversation is getting
+  // long" long before it falls over.
+  let totalTokens = 0;
+  let inputTokens = 0;
+  let outputTokens = 0;
+  let sawUsage = false;
+
   for (const line of String(raw || '').split('\n')) {
     const s = line.trim();
     if (!s.startsWith('{')) continue;
@@ -79,10 +87,20 @@ function parseNdjson(raw, { textField = 'text', sessionField = 'sessionId' } = {
       if (typeof o.text === 'string') text = o.text;
       if (o.reason && o.reason.kind === 'error') error = o.reason.error && o.reason.error.message;
     }
+    if (o.usage && typeof o.usage === 'object') {
+      // Keep the largest figure seen: step_end rows may repeat the same turn.
+      const t = Number(o.usage.totalTokens) || 0;
+      if (t >= totalTokens) {
+        totalTokens = t;
+        inputTokens = Number(o.usage.inputTokens) || 0;
+        outputTokens = Number(o.usage.outputTokens) || 0;
+        sawUsage = true;
+      }
+    }
     if (o[textField] && !text) text = o[textField];
     if (o[sessionField] && !sessionId) sessionId = o[sessionField];
   }
-  return { text, sessionId, error };
+  return { text, sessionId, error, usage: sawUsage ? { inputTokens, outputTokens, totalTokens } : null };
 }
 
 /* ── cli-once ─────────────────────────────────────────── */
@@ -145,7 +163,7 @@ export const cliJson = {
     if (r.code !== 0 && !parsed.text) {
       throw new Error((r.stderr || `exit ${r.code}`).trim().slice(0, 500));
     }
-    return { text: parsed.text, sessionId: parsed.sessionId || sessionId || '' };
+    return { text: parsed.text, sessionId: parsed.sessionId || sessionId || '', usage: parsed.usage };
   },
 };
 

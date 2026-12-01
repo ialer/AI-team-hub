@@ -28,6 +28,11 @@ const DEFAULTS = {
   pollTimeout: 50,
   // A streaming turn with no delta for this long is closed as truncated.
   streamIdleTimeout: 60,
+  // A conversation the connector reports as longer than this is worth wrapping
+  // up: write the current task to the shelf, then start a fresh session.
+  sessionTokenBudget: 800_000,
+  // Ratio of the budget at which the hub starts saying "wrap up".
+  sessionWarnRatio: 0.7,
   agents: [],
   // Overwritten from package.json at load time.
   version: '0.0.0',

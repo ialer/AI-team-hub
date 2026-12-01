@@ -158,13 +158,17 @@ export class AgentRegistry {
 
   /* ── presence ─────────────────────────────────────────── */
 
-  markSeen(agentId, { online = true, sessionId } = {}) {
+  markSeen(agentId, { online = true, sessionId, sessionTokens } = {}) {
     const prev = this.presence.get(agentId) || {};
+    const tokens = Number(sessionTokens);
     const next = {
       online,
       since: prev.online === online ? prev.since : Date.now(),
       lastSeen: Date.now(),
       sessionId: sessionId || prev.sessionId || null,
+      // How much this conversation has accumulated, as last reported by the
+      // connector. Zero means "never reported", not "empty".
+      sessionTokens: Number.isFinite(tokens) && tokens > 0 ? tokens : (prev.sessionTokens || 0),
     };
     this.presence.set(agentId, next);
     if (sessionId) {
@@ -184,6 +188,12 @@ export class AgentRegistry {
     const agent = this.agents.get(agentId);
     const p = this.presence.get(agentId) || {};
     return p.sessionId || (agent && agent.sessionId) || null;
+  }
+
+  /** Tokens this agent's conversation has accumulated, as last reported. */
+  sessionTokensFor(agentId) {
+    const p = this.presence.get(agentId) || {};
+    return Number(p.sessionTokens) || 0;
   }
 
   /** Track concurrent pollers so a single disconnect does not flip presence. */
