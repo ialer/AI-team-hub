@@ -1,5 +1,5 @@
 import { sendJson, readBody, authenticateAgent } from '../http.mjs';
-import { ensure } from '../worktree/index.mjs';
+import { nameFor } from '../worktree/index.mjs';
 
 export function createAgentRoutes(ctx) {
   const { config, hub, registry, sse, wakeQueue, sessions, log, contract } = ctx;
@@ -53,10 +53,10 @@ export function createAgentRoutes(ctx) {
         ok: true,
         agent: { id: agent.id, name: agent.name, mode: agent.mode },
         sessionId: registry.sessionFor(agent.id),
-        // The hub owns the layout, so the connector never has to guess where its
-        // agent is supposed to run. 'worktree', not 'workspace': the right-hand
-        // shelf is already called a workspace in this project.
-        worktree: ensure(agent.id).private,
+        // A name, never a path: the connector runs on its own machine and
+        // resolves ~/.ath/worktrees/<name> there. 'worktree', not 'workspace' —
+        // the right-hand shelf already owns that word in this project.
+        worktree: nameFor(agent.id),
         contract: contract.current(),
         transports: {
           poll: `/api/agent/poll?agent=${encodeURIComponent(agent.id)}`,

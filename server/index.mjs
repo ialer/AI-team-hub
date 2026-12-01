@@ -22,11 +22,6 @@ import { attachRealtime } from './realtime.mjs';
 const ctx = createContext();
 const { config, log } = ctx;
 
-// One workspace per configured agent. Created before the server listens so
-// the first hello can hand out a path that already exists.
-import { ensure } from './worktree/index.mjs';
-for (const agent of config.agents) ensure(agent.id);
-
 // Cron rules live in dataDir; a broken rule must not stop the hub from serving.
 import { Scheduler } from './scheduler/index.mjs';
 const scheduler = new Scheduler({ hub: ctx.hub, surfaces: ctx.surfaces, log }, config.dataDir);

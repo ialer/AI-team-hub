@@ -204,9 +204,9 @@ async function main() {
 
   const log = makeLog(args.verbose);
 
-  // The worktree belongs to the hub, not to this file: the hub hands the
-  // path back on hello and the driver runs inside it. A local value still wins
-  // when an operator wants to pin an agent to one directory.
+  // The hub publishes a *name*, not a path: it cannot know where this machine
+  // puts its files. Resolve the name here, under the same home the contract
+  // file uses. A local value still wins when an operator pins a directory.
   let worktreePath = args.worktree || cfg.worktree || '';
   if (worktreePath && !fs.existsSync(worktreePath)) {
     fs.mkdirSync(worktreePath, { recursive: true });
@@ -231,7 +231,13 @@ async function main() {
     body: JSON.stringify({ sessionId }),
   });
   if (hello.sessionId) sessionId = hello.sessionId;
-  if (!worktreePath && hello.worktree) worktreePath = hello.worktree;
+  if (!worktreePath && hello.worktree) {
+    // path.basename defends against a hub that still sends an absolute path:
+    // taking the last segment keeps the directory on this machine either way.
+    const name = path.basename(String(hello.worktree).replace(/\\/g, '/'));
+    worktreePath = path.join(os.homedir(), '.ath', 'worktrees', name);
+    fs.mkdirSync(worktreePath, { recursive: true });
+  }
   log(`hello ok (session=${sessionId || 'none'})`);
   if (worktreePath) log(`worktree: ${worktreePath}`);
 
