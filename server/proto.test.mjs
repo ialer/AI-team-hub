@@ -96,3 +96,35 @@ test('manifest carries no secret and no agent state', () => {
   assert.ok(!text.includes('nope'));
   assert.ok(!/token/i.test(text), 'no token field should be published');
 });
+
+/* ── discoverability: a client must learn about features with no endpoint ── */
+
+import fs from 'node:fs';
+import { fileURLToPath } from 'node:url';
+
+test('the scheduler is discoverable from the manifest alone', () => {
+  const m = buildManifest({ version: '1.0.0', pollTimeout: 1, streamIdleTimeout: 1, contextWindow: 1, wakeTimeout: 1 });
+  assert.equal(m.features.scheduler, true);
+  assert.equal(m.scheduler.configuredIn, 'data/scheduler.json');
+  assert.match(m.scheduler.cron, /five fields/);
+  assert.deepEqual(m.scheduler.callbacks, ['message', 'surface', 'webhook', 'chain']);
+  // A rule that runs long is skipped, not stacked — worth knowing before
+  // writing one.
+  assert.match(m.scheduler.note, /at most once per minute/);
+});
+
+test('the worktree convention is discoverable, including that the name is not a path', () => {
+  const m = buildManifest({ version: '1.0.0', pollTimeout: 1, streamIdleTimeout: 1, contextWindow: 1, wakeTimeout: 1 });
+  assert.equal(m.features.worktree, true);
+  assert.equal(m.worktree.publishedName, 'the agent id');
+  assert.equal(m.worktree.connectorPath, '~/.ath/worktrees/<agentId>');
+  // The wrong assumption cost two agents a full day of being offline.
+  assert.match(m.worktree.note, /absolute path/);
+  assert.equal(m.endpoints.meta.worktree, '/api/worktree');
+});
+
+test('the manifest only points at documents that actually exist', () => {
+  const m = buildManifest({ version: '1.0.0', pollTimeout: 1, streamIdleTimeout: 1, contextWindow: 1, wakeTimeout: 1 });
+  const target = fileURLToPath(new URL('../' + m.scheduler.explained, import.meta.url));
+  assert.ok(fs.existsSync(target), `manifest points at a missing doc: ${m.scheduler.explained}`);
+});

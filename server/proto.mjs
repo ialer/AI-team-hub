@@ -67,12 +67,15 @@ export function buildManifest(config) {
       dialogs: true,
       discussions: true,
       agentStream: true,
+      scheduler: true,
+      worktree: true,
     },
     endpoints: {
       meta: {
         health: '/api/health',
         manifest: '/api/manifest',
         hub: '/api/hub',
+        worktree: '/api/worktree',
       },
       human: {
         state: '/api/state',
@@ -116,6 +119,23 @@ export function buildManifest(config) {
       streamIdleTimeoutSec: config.streamIdleTimeout,
       contextWindow: config.contextWindow,
       wakeTimeoutSec: config.wakeTimeout,
+    },
+
+    // Features whose contract is not visible from an endpoint alone. A client
+    // that only reads `endpoints` would never learn these exist.
+    scheduler: {
+      configuredIn: 'data/scheduler.json',
+      explained: 'docs/SCHEDULER.md',
+      cron: 'five fields: minute hour day-of-month month day-of-week',
+      callbacks: ['message', 'surface', 'webhook', 'chain'],
+      note: 'rules fire at most once per minute; a rule still running is skipped',
+    },
+    worktree: {
+      // The hub publishes a name; the connector resolves it on its own machine,
+      // because the hub cannot know where that machine keeps its files.
+      publishedName: 'the agent id',
+      connectorPath: '~/.ath/worktrees/<agentId>',
+      note: 'a hub-side absolute path would not exist on a remote connector',
     },
   }
 }
