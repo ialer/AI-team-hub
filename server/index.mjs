@@ -8,6 +8,7 @@
  */
 import http from 'node:http';
 import { sendJson, serveStatic } from './http.mjs';
+import { PROTO, SUPPORTED, readProto, negotiate, buildManifest } from './proto.mjs';
 import { createContext } from './context.mjs';
 import { createHumanRoutes } from './routes/human.mjs';
 import { createAgentRoutes } from './routes/agent.mjs';
@@ -35,6 +36,23 @@ const server = http.createServer(async (req, res) => {
   const p = url.pathname;
 
   try {
+    // Protocol negotiation happens before anything else, so a client that asks
+    // for a version this hub does not speak learns it immediately instead of
+    // getting a 200 it will misread. No header at all means a pre-negotiation
+    // client: leave it exactly as it was.
+    const requested = readProto(req);
+    const negotiation = negotiate(requested);
+    if (!negotiation.ok) {
+      return sendJson(res, 426, {
+        error: `unsupported protocol version ${requested}`,
+        requested: Number.isNaN(requested) ? String(req.headers['x-ath-proto']) : requested,
+        supported: [...SUPPORTED],
+      });
+    }
+    // Always answer with the version actually in use, so a client can discover
+    // it without a round trip to /api/manifest.
+    res.setHeader('X-ATH-Proto', String(PROTO));
+
     if (req.method === 'GET' && !p.startsWith('/api/')) return serveStatic(config.publicDir, req, res, p);
 
     // Liveness/readiness probe for external monitors: cheap, no auth, no writes.
@@ -48,6 +66,12 @@ const server = http.createServer(async (req, res) => {
         online,
         uptimeSec: Math.round(process.uptime()),
       });
+    }
+
+    // Capability discovery: what wire version, how to reach it, what it can do.
+    // Public by design — it holds no secrets and no per-agent state.
+    if (p === '/api/manifest' && req.method === 'GET') {
+      return sendJson(res, 200, buildManifest(config));
     }
 
     for (const route of routes) {

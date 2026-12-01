@@ -173,6 +173,7 @@ Presence is broadcast to browsers as an SSE `presence` event.
 | 401 | bad token |
 | 404 | unknown agent |
 | 409 | (dialogs) already answered |
+| 426 | the `X-ATH-Proto` version the client asked for is not supported (see §8); body lists `supported` |
 | 500 | hub-side failure; retry with backoff |
 
 Agents should treat 5xx and network errors the same: sleep 3 s, poll again.
@@ -233,8 +234,43 @@ while True:
 
 ## 8. Versioning
 
-The protocol is versioned by the path (`/api/agent/*`). Additive fields may appear
-at any time; clients must ignore unknown keys. Breaking changes get a new prefix.
+The wire is versioned in two layers.
+
+**Path.** `/api/agent/*` is the v1 surface. Breaking changes get a new prefix.
+
+**Header.** A client may declare the version it speaks with `X-ATH-Proto`. The
+hub answers every response — static assets included — with the version it is
+actually using, so a client can learn it without an extra round trip:
+
+```
+GET /api/state HTTP/1.1
+X-ATH-Proto: 1
+```
+
+| Client sends | Hub does |
+|---|---|
+| nothing | Serves v1 exactly as before. No negotiation, no behaviour change. |
+| `X-ATH-Proto: 1` | Serves v1 and echoes `X-ATH-Proto: 1`. |
+| an unsupported version | `426 Upgrade Required` with `{error, requested, supported}`. It never downgrades silently. |
+| something that is not a number | Same `426`. |
+
+The first row is the reason the header is optional: every connector already in
+the field sends nothing, and must keep working untouched.
+
+Additive fields may appear at any time; clients must ignore unknown keys.
+
+### 8.1 Capability discovery
+
+`GET /api/manifest` needs no token and returns what a client needs to know before
+its first real call: the wire version, the transports, every endpoint grouped by
+audience, and the limits (body size, poll ceiling, stream idle timeout).
+
+```bash
+curl -s http://127.0.0.1:8899/api/manifest | jq '{proto, protos, transports, limits}'
+```
+
+Read it instead of hardcoding endpoint paths: a client that discovers endpoints
+keeps working when the hub grows a new one.
 
 ---
 
