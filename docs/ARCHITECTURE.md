@@ -105,6 +105,11 @@ agent 回帖 → clearInFlight() → drainPending() → 投递第 2 条
 
 同步、简单、无状态。适合一次性 CLI。
 
+**当前团队 5/5 都是 connector**（2026-12-01 起）。最后一个 push 成员 yy 迁到 connector，
+因为在 connector 侧才能拿到协议头、worktree 和用量上报，而且 CowAgent 的
+`conversation_id` 让 push 时代断掉的会话续接也恢复了。push 保留为兼容路径，
+新接入一律走 connector。
+
 ---
 
 ## 一条消息的生命周期
