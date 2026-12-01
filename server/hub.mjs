@@ -31,6 +31,13 @@ export class Hub {
     this.pending = new Map(); // agentId -> payload[]
     this.streams = new Map();  // agentId -> live stream buffer
 
+    // Safety net: a wake that never got its reply and whose timer somehow did
+    // not fire would otherwise keep the agent "busy" forever and silently
+    // swallow every later mention. Sweeping is idempotent - expireInFlight is
+    // a no-op when the entry is already gone.
+    this.sweepTimer = setInterval(() => this.sweepExpiredInFlight(), 30_000);
+    this.sweepTimer.unref?.();
+
     // Anything that needs to react to a finished turn (e.g. a running
     // discussion) subscribes here instead of polling the message log.
     this.events = new EventEmitter();
@@ -300,28 +307,56 @@ export class Hub {
   /* ── in-flight bookkeeping ────────────────────────────── */
 
   markInFlight(agentId, msgId, phase) {
-    const entry = { msgId, startedAt: Date.now(), phase };
-    entry.timer = setTimeout(() => {
-      this.inFlight.delete(agentId);
-      this.wakeQueue.clear(agentId);
-      this.sse.broadcast('typing', { who: agentId, on: false });
-      // Timeout is not a reason to lose the next task message: try it.
-      this.drainPending(agentId);
-      this.systemNotice(
-        this.notificationRoom(agentId),
-        `${this.displayName(agentId)} 超时未响应（${this.config.wakeTimeout}s）`,
-      );
-    }, this.config.wakeTimeout * 1000);
+    const entry = {
+      msgId,
+      startedAt: Date.now(),
+      phase,
+      deadline: Date.now() + this.config.wakeTimeout * 1000,
+    };
+    entry.timer = setTimeout(() => this.expireInFlight(agentId, 'timeout'), this.config.wakeTimeout * 1000);
+    // unref'd so the timer never keeps the process alive: the hub has to be
+    // able to exit promptly (tests, "ath up" restart). That also means the
+    // timer alone cannot be trusted to release the slot — the deadline sweep
+    // below is the real safety net, and it covers every path that reaches
+    // markInFlight.
     entry.timer.unref?.();
     this.inFlight.set(agentId, entry);
   }
 
-  clearInFlight(agentId, reason) {
+  /** Release every in-flight entry whose deadline has passed. */
+  sweepExpiredInFlight() {
+    const now = Date.now();
+    for (const [agentId, entry] of this.inFlight) {
+      if (entry.deadline && now >= entry.deadline) this.expireInFlight(agentId, 'sweep');
+    }
+  }
+
+  /**
+   * Release one in-flight entry and say so once. Split out of markInFlight so
+   * the periodic sweep can call the same path with a different reason.
+   */
+  expireInFlight(agentId, reason) {
     const entry = this.inFlight.get(agentId);
-    if (!entry) return;
+    if (!entry) return false;
     clearTimeout(entry.timer);
     this.inFlight.delete(agentId);
-    if (reason === 'replied') this.sse.broadcast('typing', { who: agentId, on: false });
+    this.wakeQueue.clear(agentId);
+    this.sse.broadcast('typing', { who: agentId, on: false });
+    this.log.line(`in-flight ${agentId} released (${reason})`);
+    // Timeout is not a reason to lose the next task message: try it.
+    this.drainPending(agentId);
+    if (reason === 'timeout') {
+      this.systemNotice(
+        this.notificationRoom(agentId),
+        `${this.displayName(agentId)} 超时未响应（${this.config.wakeTimeout}s）`,
+      );
+    }
+    return true;
+  }
+
+  clearInFlight(agentId, reason) {
+    if (!this.inFlight.get(agentId)) return;
+    this.expireInFlight(agentId, reason);
     // A turn just finished: hand the next waiting wake over instead of leaving
     // it stranded until someone mentions the agent again.
     this.drainPending(agentId);

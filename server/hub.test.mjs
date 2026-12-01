@@ -17,6 +17,7 @@ function makeHub({ deliver = true, limit } = {}) {
     items: [],
     tail: () => [],
     append: (m) => ({ id: m.id ?? 1, ...m }),
+    rooms: () => ['team'],
   };
   const hub = new Hub({
     config: {
@@ -122,4 +123,39 @@ test('replyTo is carried through to the woken agent', () => {
   const { hub } = makeHub();
   const message = { id: 902, room: 'team', from: 'human', ts: Date.now(), text: '@a 回复你', mentions: ['a'], replyTo: 42 };
   assert.equal(hub.buildWakePayload({ id: 'a' }, message).replyTo, 42);
+});
+
+/* --- in-flight expiry --- */
+
+test('an expired in-flight entry is released by the sweep, not left busy', async () => {
+  const { hub } = makeHub();
+  hub.config.wakeTimeout = 1;               // 1 second, so the test is fast
+  hub.deliverWake('a', hub.buildWakePayload({ id: 'a' }, msg(1)), 1);
+  assert.equal(hub.inFlight.has('a'), true);
+  assert.deepEqual([...hub.inFlight.keys()], ['a'], 'agent is busy');
+
+  // Let the deadline pass, then sweep. Before the fix this entry stayed put
+  // forever and every later mention was skipped.
+  await new Promise((r) => setTimeout(r, 1200));
+  hub.sweepExpiredInFlight();
+  assert.equal(hub.inFlight.has('a'), false, 'sweep released it');
+  assert.deepEqual(hub.state().busy, [], 'no longer busy');
+});
+
+test('a live in-flight entry is untouched by the sweep', () => {
+  const { hub } = makeHub();
+  hub.config.wakeTimeout = 600;
+  hub.deliverWake('a', hub.buildWakePayload({ id: 'a' }, msg(1)), 1);
+  hub.sweepExpiredInFlight();
+  assert.equal(hub.inFlight.has('a'), true, 'still within its deadline');
+});
+
+test('sweeping twice is harmless', () => {
+  const { hub } = makeHub();
+  hub.config.wakeTimeout = 0;
+  hub.deliverWake('a', hub.buildWakePayload({ id: 'a' }, msg(1)), 1);
+  hub.sweepExpiredInFlight();
+  hub.sweepExpiredInFlight();
+  assert.equal(hub.inFlight.has('a'), false);
+  assert.deepEqual(hub.state().busy, []);
 });

@@ -19,6 +19,9 @@ node_modules/
 package-lock.json
 pnpm-lock.yaml
 
+# Stray path-escape artifacts
+%SystemDrive%/
+
 # OS / editor
 .DS_Store
 Thumbs.db
