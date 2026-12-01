@@ -332,9 +332,13 @@ async function main() {
       const result = await driver.wake({
         text: contractPrefix + ev.text,
         sessionId: ev.sessionId || sessionId,
-        // The driver's cwd is the isolated worktree: two agents never
-        // write into the same directory unless the hub says so.
-        config: worktreePath ? { ...driverConfig, cwd: worktreePath } : driverConfig,
+        // An operator who pinned a cwd means it. The worktree is the default,
+        // not an override: silently moving a working directory would move the
+        // agent's session store with it and reset its memory.
+        config: {
+          ...driverConfig,
+          ...(driverConfig.cwd || !worktreePath ? {} : { cwd: worktreePath }),
+        },
       });
       if (result.sessionId) sessionId = result.sessionId;
 
