@@ -231,7 +231,7 @@ async function main() {
   let sessionId = cfg.sessionId || '';
 
   const api = async (pathname, init = {}, timeoutMs = 30_000) => {
-    const res = await fetch(hubBase + pathname, { ...init, signal: AbortSignal.timeout(timeoutMs) });
+    const res = await fetch(hubBase + pathname, { ...init, headers: { ...init.headers, 'X-ATH-Proto': '1' }, signal: AbortSignal.timeout(timeoutMs) });
     const text = await res.text();
     if (!res.ok) throw new Error(`HTTP ${res.status} ${text.slice(0, 200)}`);
     try { return JSON.parse(text); } catch { return {}; }

@@ -10,6 +10,7 @@
  */
 import { spawn } from 'node:child_process';
 import { registerAdapter } from './index.mjs';
+import { withShim } from './shim.mjs';
 
 /* ── helpers ──────────────────────────────────────────── */
 
@@ -253,5 +254,5 @@ export const command = {
 
 /* Self-register so importing this module is all a host needs to do. */
 for (const adapter of [cliOnce, cliJson, openaiCompat, httpWebhook, command]) {
-  registerAdapter(adapter);
+  registerAdapter(withShim(adapter, { retries: 1, failFast: false }));
 }
