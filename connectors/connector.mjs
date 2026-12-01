@@ -42,11 +42,11 @@ function writeContractFile(contract) {
 
 /* ── argv ─────────────────────────────────────────────── */
 function parseArgv(argv) {
-  const out = { once: false, verbose: false, config: null, help: false, workspace: null };
+  const out = { once: false, verbose: false, config: null, help: false, worktree: null };
   for (let i = 0; i < argv.length; i++) {
     const a = argv[i];
     if (a === '--config' || a === '-c') out.config = argv[++i];
-    else if (a === '--workspace' || a === '-w') out.workspace = argv[++i];
+    else if (a === '--worktree' || a === '-w') out.worktree = argv[++i];
     else if (a === '--once') out.once = true;
     else if (a === '--verbose' || a === '-v') out.verbose = true;
     else if (a === '--help' || a === '-h') out.help = true;
@@ -204,12 +204,12 @@ async function main() {
 
   const log = makeLog(args.verbose);
 
-  // The workspace belongs to the hub, not to this file: the hub hands the
+  // The worktree belongs to the hub, not to this file: the hub hands the
   // path back on hello and the driver runs inside it. A local value still wins
   // when an operator wants to pin an agent to one directory.
-  let workspacePath = args.workspace || cfg.workspace || '';
-  if (workspacePath && !fs.existsSync(workspacePath)) {
-    fs.mkdirSync(workspacePath, { recursive: true });
+  let worktreePath = args.worktree || cfg.worktree || '';
+  if (worktreePath && !fs.existsSync(worktreePath)) {
+    fs.mkdirSync(worktreePath, { recursive: true });
   }
 
   log(`connector up — agent=${agentId} driver=${driverId} hub=${hubBase}`);
@@ -231,9 +231,9 @@ async function main() {
     body: JSON.stringify({ sessionId }),
   });
   if (hello.sessionId) sessionId = hello.sessionId;
-  if (!workspacePath && hello.workspace) workspacePath = hello.workspace;
+  if (!worktreePath && hello.worktree) worktreePath = hello.worktree;
   log(`hello ok (session=${sessionId || 'none'})`);
-  if (workspacePath) log(`workspace: ${workspacePath}`);
+  if (worktreePath) log(`worktree: ${worktreePath}`);
 
   /* Team contract: the hub hands it over on connect; this agent persists it
      locally and confirms the version it is now running on. */
@@ -326,9 +326,9 @@ async function main() {
       const result = await driver.wake({
         text: contractPrefix + ev.text,
         sessionId: ev.sessionId || sessionId,
-        // The driver's cwd is the isolated workspace: two agents never
+        // The driver's cwd is the isolated worktree: two agents never
         // write into the same directory unless the hub says so.
-        config: workspacePath ? { ...driverConfig, cwd: workspacePath } : driverConfig,
+        config: worktreePath ? { ...driverConfig, cwd: worktreePath } : driverConfig,
       });
       if (result.sessionId) sessionId = result.sessionId;
 

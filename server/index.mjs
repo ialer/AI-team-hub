@@ -16,6 +16,7 @@ import { createMediaRoutes } from './routes/media.mjs';
 import { createAdminRoutes } from './routes/admin.mjs';
 import { createDiscussionRoutes } from './routes/discussions.mjs';
 import { createWorkspaceRoutes } from './routes/workspace.mjs';
+import { createWorktreeRoutes } from './routes/worktree.mjs';
 import { attachRealtime } from './realtime.mjs';
 
 const ctx = createContext();
@@ -23,7 +24,7 @@ const { config, log } = ctx;
 
 // One workspace per configured agent. Created before the server listens so
 // the first hello can hand out a path that already exists.
-import { ensure } from './workspace/index.mjs';
+import { ensure } from './worktree/index.mjs';
 for (const agent of config.agents) ensure(agent.id);
 
 // Cron rules live in dataDir; a broken rule must not stop the hub from serving.
@@ -40,6 +41,7 @@ const routes = [
   createAdminRoutes(ctx),
   createDiscussionRoutes(ctx),
   createWorkspaceRoutes(ctx),
+  createWorktreeRoutes(ctx),
 ];
 
 const server = http.createServer(async (req, res) => {

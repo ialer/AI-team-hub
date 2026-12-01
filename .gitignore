@@ -32,7 +32,7 @@ Thumbs.db
 prototype/
 .demo/
 # Per-deployment workspaces: created by the hub at startup, never committed.
-/workspace/
+/worktree/
 
 # Local browser automation output and ad-hoc screenshots.
 .playwright-cli/
