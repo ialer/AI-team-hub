@@ -1,6 +1,7 @@
 import { sendJson, readBody, authenticateAgent } from '../http.mjs';
 import { nameFor } from '../worktree/index.mjs';
 import { PROTO } from '../proto.mjs';
+import { noteSessionLevel } from '../session-guard.mjs';
 
 export function createAgentRoutes(ctx) {
   const { config, hub, registry, sse, wakeQueue, sessions, log, contract } = ctx;
@@ -40,6 +41,8 @@ export function createAgentRoutes(ctx) {
         sessionTokens: body.sessionTokens,
       });
       if (body.sessionId) sessions.set(agent.id, body.sessionId);
+      // Reply goes out first; the note is a side effect that must not delay it.
+      if (body.sessionTokens) noteSessionLevel(ctx, agent.id, body.sessionTokens);
       sendJson(res, 200, { ok: true, message });
       return true;
     }
