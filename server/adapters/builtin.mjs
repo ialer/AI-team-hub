@@ -204,9 +204,20 @@ export const openaiCompat = {
     });
     if (!r.ok) throw new Error(`HTTP ${r.status}`);
     const j = await r.json();
+    // An OpenAI-compatible endpoint reports per-call usage. Same meaning as the
+    // cli-json driver's: how big this call was, which for a continuing
+    // conversation is how long the conversation is.
+    const u = j?.usage;
     return {
       text: j?.choices?.[0]?.message?.content || '',
       sessionId: j?.[config.responseSessionField || 'session_id'] || sessionId || '',
+      usage: u
+        ? {
+          inputTokens: Number(u.prompt_tokens) || 0,
+          outputTokens: Number(u.completion_tokens) || 0,
+          totalTokens: Number(u.total_tokens) || 0,
+        }
+        : null,
     };
   },
 };
