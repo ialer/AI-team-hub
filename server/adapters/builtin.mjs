@@ -254,5 +254,5 @@ export const command = {
 
 /* Self-register so importing this module is all a host needs to do. */
 for (const adapter of [cliOnce, cliJson, openaiCompat, httpWebhook, command]) {
-  registerAdapter(withShim(adapter, { retries: 1, failFast: false }));
+  registerAdapter(withShim(adapter, { retries: 1 }));
 }
