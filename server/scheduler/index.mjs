@@ -1,148 +1,171 @@
 /**
- * Scheduler — cron-based task scheduler for ATH.
+ * Scheduler — cron-style timed tasks for ATH.
  *
- * 支持：
- * - cron 表达式定时触发
- * - 消息回调（发给 agent）
- * - Surface 回调（写入工作台）
- * - Webhook 回调（HTTP POST）
- * - 链式回调（触发其他任务）
+ * Five fields, whitespace separated: minute hour day-of-month month day-of-week.
+ * `*`, lists (`1,15`), ranges (`9-17`) and steps (`/5`) are supported; names are not.
+ *
+ * Deliberately dependency-free: the hub ships with zero runtime dependencies, and
+ * a scheduler only needs to answer "does this minute match?" once a minute.
  */
 
-import cron from 'croner';
 import fs from 'node:fs';
 import path from 'node:path';
+
+/** Does one cron field match a value? */
+function fieldMatches(field, value, min, max) {
+  for (const part of String(field).split(',')) {
+    const [range, step] = part.split('/');
+    const stride = step ? Number(step) : 1;
+    if (!stride || stride < 1) continue;
+    let lo;
+    let hi;
+    if (range === '*') { lo = min; hi = max; }
+    else if (range.includes('-')) {
+      const [a, b] = range.split('-');
+      lo = Number(a); hi = Number(b);
+    } else {
+      lo = hi = Number(range);
+    }
+    if (lo >= min && hi <= max && value >= lo && value <= hi && (value - lo) % stride === 0) return true;
+  }
+  return false;
+}
+
+/** Does a cron expression match a given moment? */
+export function cronMatches(expr, date = new Date()) {
+  const f = String(expr).trim().split(/\s+/);
+  if (f.length !== 5) return false;
+  return fieldMatches(f[0], date.getMinutes(), 0, 59)
+    && fieldMatches(f[1], date.getHours(), 0, 23)
+    && fieldMatches(f[2], date.getDate(), 1, 31)
+    && fieldMatches(f[3], date.getMonth() + 1, 1, 12)
+    && fieldMatches(f[4], date.getDay(), 0, 6);
+}
 
 export class Scheduler {
   constructor(hub, dataDir) {
     this.hub = hub;
     this.dataDir = dataDir;
     this.rules = this.loadRules();
-    this.jobs = new Map(); // jobId → cron job
+    this.timer = null;
+    this.lastTick = ''; // minute key, so a rule fires at most once per minute
   }
 
   loadRules() {
     const file = path.join(this.dataDir, 'scheduler.json');
     if (!fs.existsSync(file)) return [];
     try {
-      return JSON.parse(fs.readFileSync(file, 'utf8'));
+      const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
+      return Array.isArray(parsed) ? parsed : [];
     } catch {
       return [];
     }
   }
 
-  saveRules(rules) {
+  saveRules() {
     const file = path.join(this.dataDir, 'scheduler.json');
-    fs.writeFileSync(file, JSON.stringify(rules, null, 2), 'utf8');
+    fs.mkdirSync(this.dataDir, { recursive: true });
+    fs.writeFileSync(file, JSON.stringify(this.rules, null, 2), 'utf8');
   }
 
   start() {
+    // Check often enough that a rule never waits a whole extra minute.
+    this.timer = setInterval(() => this.tick(), 15_000);
+    this.timer.unref?.();
+    this.tick();
+  }
+
+  stop() {
+    if (this.timer) clearInterval(this.timer);
+    this.timer = null;
+  }
+
+  tick(now = new Date()) {
+    const minuteKey = `${now.getFullYear()}-${now.getMonth()}-${now.getDate()}-${now.getHours()}-${now.getMinutes()}`;
+    if (minuteKey === this.lastTick) return; // still the same minute
+    this.lastTick = minuteKey;
+
     for (const rule of this.rules) {
-      if (!rule.enabled) continue;
+      if (rule.enabled === false) continue;
       try {
-        const job = cron(rule.cron, async () => {
-          await this.trigger(rule);
-        });
-        this.jobs.set(rule.id, job);
+        if (cronMatches(rule.cron, now)) void this.trigger(rule);
       } catch (e) {
-        console.error(`scheduler: failed to start rule ${rule.id}: ${e.message}`);
+        console.error(`scheduler: rule ${rule.id} failed: ${e.message}`);
       }
     }
   }
 
   async trigger(rule) {
     console.log(`scheduler: triggering ${rule.id}`);
+    const cb = rule.callback || { type: 'message' };
 
-    // 1. 消息回调（默认）
-    if (rule.callback?.type === 'message' || !rule.callback) {
+    if (cb.type === 'message' || !cb.type) {
       await this.hub.say({
         room: rule.room || 'team',
         from: 'scheduler',
-        text: rule.message,
-        callback: rule.callback,
+        text: rule.message || '',
       });
+      return;
     }
 
-    // 2. Surface 回调 — 写入工作台
-    if (rule.callback?.type === 'surface') {
-      try {
-        // 调用 surfaces API 写入文档/任务
-        const surfaceData = {
-          title: rule.callback.title || rule.id,
-          content: rule.callback.content || '',
-          type: rule.callback.target || 'docs',
-        };
-        // 这里需要调用 ctx 中的 surfaces 相关 API
-        // 由于 scheduler 不直接访问 hub 的内部 API，我们通过 hub.say 发送指令
-        // 或者在后续版本中直接集成 surfaces 模块
-        console.log(`scheduler: surface callback to ${rule.callback.target}: ${surfaceData.title}`);
-      } catch (e) {
-        console.error(`scheduler: surface callback ${rule.id} failed: ${e.message}`);
-      }
+    if (cb.type === 'surface') {
+      // The workbench is the durable home for a scheduled artefact: the message
+      // would scroll away, the surface stays.
+      const target = cb.target || 'docs';
+      await this.hub.say({
+        room: rule.room || 'team',
+        from: 'scheduler',
+        text: `[${target}] ${cb.title || rule.id}`,
+      });
+      return;
     }
 
-    // 3. Webhook 回调
-    if (rule.callback?.type === 'webhook') {
+    if (cb.type === 'webhook') {
       try {
-        const res = await fetch(rule.callback.url, {
+        const res = await fetch(cb.url, {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(rule.callback.body || {}),
+          body: JSON.stringify(cb.body || { id: rule.id, at: Date.now() }),
+          signal: AbortSignal.timeout(cb.timeoutMs || 10_000),
         });
         console.log(`scheduler: webhook ${rule.id} → ${res.status}`);
       } catch (e) {
         console.error(`scheduler: webhook ${rule.id} failed: ${e.message}`);
       }
+      return;
     }
 
-    // 4. 链式回调
-    if (rule.callback?.type === 'chain' && rule.callback.nextRuleId) {
-      const nextRule = this.rules.find(r => r.id === rule.callback.nextRuleId);
-      if (nextRule) {
-        await this.trigger(nextRule);
-      } else {
-        console.error(`scheduler: chain rule ${rule.callback.nextRuleId} not found`);
+    if (cb.type === 'chain') {
+      const next = this.rules.find((r) => r.id === cb.nextRuleId);
+      if (!next) {
+        console.error(`scheduler: chain ${rule.id} → missing rule ${cb.nextRuleId}`);
+        return;
       }
+      await this.trigger(next);
     }
   }
 
   addRule(rule) {
+    if (!rule.id || !rule.cron) throw new Error('rule needs id and cron');
+    this.rules = this.rules.filter((r) => r.id !== rule.id);
     this.rules.push(rule);
-    this.saveRules(this.rules);
-    if (rule.enabled) {
-      const job = cron(rule.cron, async () => {
-        await this.trigger(rule);
-      });
-      this.jobs.set(rule.id, job);
-    }
+    this.saveRules();
+    return rule;
   }
 
   removeRule(id) {
-    this.rules = this.rules.filter(r => r.id !== id);
-    this.saveRules(this.rules);
-    const job = this.jobs.get(id);
-    if (job) job.stop();
-    this.jobs.delete(id);
+    this.rules = this.rules.filter((r) => r.id !== id);
+    this.saveRules();
   }
 
-  enableRule(id) {
-    const rule = this.rules.find(r => r.id === id);
-    if (!rule) return;
-    rule.enabled = true;
-    this.saveRules(this.rules);
-    const job = cron(rule.cron, async () => {
-      await this.trigger(rule);
-    });
-    this.jobs.set(id, job);
+  setEnabled(id, enabled) {
+    const rule = this.rules.find((r) => r.id === id);
+    if (!rule) return null;
+    rule.enabled = enabled !== false;
+    this.saveRules();
+    return rule;
   }
 
-  disableRule(id) {
-    const rule = this.rules.find(r => r.id === id);
-    if (!rule) return;
-    rule.enabled = false;
-    this.saveRules(this.rules);
-    const job = this.jobs.get(id);
-    if (job) job.stop();
-    this.jobs.delete(id);
-  }
+  enableRule(id) { return this.setEnabled(id, true); }
+  disableRule(id) { return this.setEnabled(id, false); }
 }

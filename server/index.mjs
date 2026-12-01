@@ -19,19 +19,18 @@ import { createWorkspaceRoutes } from './routes/workspace.mjs';
 import { attachRealtime } from './realtime.mjs';
 
 const ctx = createContext();
+const { config, log } = ctx;
 
-// 初始化工作区目录结构
+// One workspace per configured agent. Created before the server listens so
+// the first hello can hand out a path that already exists.
 import { ensure } from './workspace/index.mjs';
-for (const agent of config.agents) {
-  ensure(agent.id);
-}
+for (const agent of config.agents) ensure(agent.id);
 
-// 初始化调度器
+// Cron rules live in dataDir; a broken rule must not stop the hub from serving.
 import { Scheduler } from './scheduler/index.mjs';
-const scheduler = new Scheduler(ctx, config.dataDir);
+const scheduler = new Scheduler(ctx.hub, config.dataDir);
 scheduler.start();
 ctx.scheduler = scheduler;
-const { config, log } = ctx;
 
 // Order matters only where paths overlap; across these groups they do not.
 const routes = [

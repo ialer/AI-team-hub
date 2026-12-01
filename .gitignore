@@ -31,3 +31,9 @@ Thumbs.db
 *.bak-*
 prototype/
 .demo/
+# Per-deployment workspaces: created by the hub at startup, never committed.
+workspace/
+
+# Local browser automation output and ad-hoc screenshots.
+.playwright-cli/
+*.png
