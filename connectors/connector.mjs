@@ -290,7 +290,10 @@ async function main() {
       const h = await api('/api/agent/hello', {
         method: 'POST',
         headers: { ...auth, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ sessionId }),
+        // Carry the usage count too. After a hub restart the presence record is
+        // rebuilt from this call, and a hello without it leaves the session
+        // watermark reading zero until the next reply.
+        body: JSON.stringify({ sessionId, sessionTokens: usage.total }),
       }, 15_000);
       if (h.sessionId) sessionId = h.sessionId;
       if (h.contract && (!contract || h.contract.sha256 !== contract.sha256)) {
