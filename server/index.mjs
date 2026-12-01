@@ -29,8 +29,7 @@ for (const agent of config.agents) ensure(agent.id);
 
 // Cron rules live in dataDir; a broken rule must not stop the hub from serving.
 import { Scheduler } from './scheduler/index.mjs';
-const scheduler = new Scheduler(ctx.hub, config.dataDir);
-scheduler.start();
+const scheduler = new Scheduler({ hub: ctx.hub, surfaces: ctx.surfaces, log }, config.dataDir);
 ctx.scheduler = scheduler;
 
 // Order matters only where paths overlap; across these groups they do not.
@@ -103,6 +102,8 @@ server.listen(config.port, config.host, () => {
   log.line(`AI Team Hub listening on http://${config.host}:${config.port}`);
   log.line(`agents: ${config.agents.map((a) => `${a.id}(${a.mode})`).join(', ') || 'none configured'}`);
   if (!config.adminToken) log.line('WARNING: no adminToken set — agent tokens cannot be verified');
+  // Start the clock only once the hub can actually serve what a rule produces.
+  scheduler.start();
 });
 
 attachRealtime(server, ctx);

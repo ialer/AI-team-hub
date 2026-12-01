@@ -43,8 +43,14 @@ export function cronMatches(expr, date = new Date()) {
 }
 
 export class Scheduler {
-  constructor(hub, dataDir) {
+  /**
+   * @param {{hub: object, surfaces?: object|null, log?: object}} deps
+   * @param {string} dataDir
+   */
+  constructor({ hub, surfaces = null, log = console } = {}, dataDir) {
     this.hub = hub;
+    this.surfaces = surfaces;
+    this.log = log;
     this.dataDir = dataDir;
     this.rules = this.loadRules();
     this.timer = null;
@@ -109,14 +115,33 @@ export class Scheduler {
     }
 
     if (cb.type === 'surface') {
-      // The workbench is the durable home for a scheduled artefact: the message
-      // would scroll away, the surface stays.
-      const target = cb.target || 'docs';
-      await this.hub.say({
-        room: rule.room || 'team',
-        from: 'scheduler',
-        text: `[${target}] ${cb.title || rule.id}`,
+      // The workbench is the durable home for a scheduled artefact: a message
+      // scrolls away, the shelf keeps it.
+      if (!this.surfaces) throw new Error('scheduler: surfaces not wired');
+      const author = { id: 'scheduler', name: '调度器' };
+      const target = cb.target === 'tasks' ? 'tasks' : 'docs';
+
+      if (target === 'docs') {
+        const item = await this.surfaces.write('docs', {
+          id: cb.id || rule.id,
+          content: cb.content || '',
+          overwrite: cb.overwrite !== false,
+          author,
+        });
+        this.log.line?.(`scheduler: surface docs ${item.id} ← ${rule.id}`);
+        return;
+      }
+
+      const item = await this.surfaces.write('tasks', {
+        upsert: {
+          id: cb.id || rule.id,
+          title: cb.title || rule.id,
+          status: cb.status || 'todo',
+        },
+        author,
       });
+      this.log.line?.(`scheduler: surface tasks ${rule.id}`);
+      void item;
       return;
     }
 

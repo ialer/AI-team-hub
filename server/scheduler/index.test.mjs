@@ -49,7 +49,7 @@ test('a rule fires once per minute, not once per tick', async () => {
   try {
     const said = [];
     const hub = { say: async (m) => said.push(m) };
-    const s = new Scheduler(hub, dir);
+    const s = new Scheduler({ hub }, dir);
     s.addRule({ id: 'r1', cron: '30 9 * * *', message: 'hi' });
 
     const now = at(2026, 12, 1, 9, 30);
@@ -74,7 +74,7 @@ test('a disabled rule is skipped, and re-enabling it works again', async () => {
   try {
     const said = [];
     const hub = { say: async (m) => said.push(m) };
-    const s = new Scheduler(hub, dir);
+    const s = new Scheduler({ hub }, dir);
     s.addRule({ id: 'r1', cron: '30 9 * * *', message: 'hi' });
     s.disableRule('r1');
 
@@ -97,9 +97,9 @@ test('rules persist across a restart', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ath-sched-'));
   try {
     const hub = { say: async () => {} };
-    new Scheduler(hub, dir).addRule({ id: 'keep', cron: '0 8 * * 1', message: 'x' });
+    new Scheduler({ hub }, dir).addRule({ id: 'keep', cron: '0 8 * * 1', message: 'x' });
 
-    const again = new Scheduler(hub, dir);
+    const again = new Scheduler({ hub }, dir);
     assert.equal(again.rules.length, 1);
     assert.equal(again.rules[0].id, 'keep');
   } finally {
@@ -110,7 +110,7 @@ test('rules persist across a restart', () => {
 test('a rule with no id or no cron is rejected rather than stored broken', () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ath-sched-'));
   try {
-    const s = new Scheduler({ say: async () => {} }, dir);
+    const s = new Scheduler({ hub: { say: async () => {} } }, dir);
     assert.throws(() => s.addRule({ id: 'x' }), /cron/);
     assert.throws(() => s.addRule({ cron: '* * * * *' }), /id/);
   } finally {
@@ -123,7 +123,7 @@ test('a chain callback runs the next rule', async () => {
   try {
     const said = [];
     const hub = { say: async (m) => said.push(m) };
-    const s = new Scheduler(hub, dir);
+    const s = new Scheduler({ hub }, dir);
     s.addRule({ id: 'b', cron: '* * * * *', message: 'second' });
     s.addRule({
       id: 'a', cron: '* * * * *',
@@ -141,9 +141,76 @@ test('a chain callback runs the next rule', async () => {
 test('a chain pointing at a missing rule does not throw', async () => {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ath-sched-'));
   try {
-    const s = new Scheduler({ say: async () => {} }, dir);
+    const s = new Scheduler({ hub: { say: async () => {} } }, dir);
     s.addRule({ id: 'a', cron: '* * * * *', callback: { type: 'chain', nextRuleId: 'ghost' } });
     await s.trigger(s.rules[0]); // must resolve, not reject
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+/* ── surface callbacks write to the real shelf ────────── */
+
+import { createSurfaces } from '../surfaces.mjs';
+
+function shelf(dir) {
+  return createSurfaces({ dataDir: dir, log: { line() {} } });
+}
+
+test('a docs surface callback writes a document the panel can list', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ath-sched-'));
+  try {
+    const surfaces = shelf(dir);
+    const s = new Scheduler({ hub: { say: async () => {} }, surfaces }, dir);
+    s.addRule({
+      id: 'daily-note',
+      cron: '0 9 * * *',
+      callback: { type: 'surface', target: 'docs', content: '# 今日计划\n- 巡检' },
+    });
+
+    await s.trigger(s.rules[0]);
+
+    const items = await surfaces.items('docs');
+    assert.equal(items.length, 1);
+    assert.equal(items[0].id, 'daily-note.md');
+    assert.equal(items[0].by, 'scheduler', 'the shelf records who wrote it');
+    assert.equal(items[0].byName, '调度器');
+
+    const doc = await surfaces.resolve('docs', 'daily-note.md');
+    assert.equal(doc.content, '# 今日计划\n- 巡检');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a tasks surface callback upserts instead of piling up duplicates', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ath-sched-'));
+  try {
+    const surfaces = shelf(dir);
+    const s = new Scheduler({ hub: { say: async () => {} }, surfaces }, dir);
+    s.addRule({
+      id: 'weekly-review',
+      cron: '0 9 * * 1',
+      callback: { type: 'surface', target: 'tasks', title: '周复盘' },
+    });
+
+    await s.trigger(s.rules[0]);
+    await s.trigger(s.rules[0]);
+
+    const items = await surfaces.items('tasks');
+    assert.equal(items.length, 1, 'two runs left one task, not two');
+    assert.equal(items[0].title, '周复盘');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a surface callback with no shelf wired fails loudly', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ath-sched-'));
+  try {
+    const s = new Scheduler({ hub: { say: async () => {} } }, dir);
+    s.addRule({ id: 'x', cron: '* * * * *', callback: { type: 'surface', target: 'docs' } });
+    await assert.rejects(() => s.trigger(s.rules[0]), /surfaces not wired/);
   } finally {
     fs.rmSync(dir, { recursive: true, force: true });
   }
