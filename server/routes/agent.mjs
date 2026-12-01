@@ -1,5 +1,6 @@
 import { sendJson, readBody, authenticateAgent } from '../http.mjs';
 import { nameFor } from '../worktree/index.mjs';
+import { PROTO } from '../proto.mjs';
 
 export function createAgentRoutes(ctx) {
   const { config, hub, registry, sse, wakeQueue, sessions, log, contract } = ctx;
@@ -39,6 +40,33 @@ export function createAgentRoutes(ctx) {
       });
       if (body.sessionId) sessions.set(agent.id, body.sessionId);
       sendJson(res, 200, { ok: true, message });
+      return true;
+    }
+
+    /* ── agent: check yourself without reading the host's logs ──
+       An agent runs inside its own container or machine; the connector that
+       feeds it runs somewhere else. Asking it to inspect 'the connector log'
+       is asking for something it cannot see. This endpoint answers the same
+       questions from the only side that knows the answer. */
+    if (p === '/api/agent/self' && req.method === 'GET') {
+      const agent = authenticateAgent(registry, url, req);
+      const cur = contract.current();
+      const ack = contract.acks()[agent.id] || null;
+      const view = registry.publicView()[agent.id] || {};
+      sendJson(res, 200, {
+        ok: true,
+        agent: { id: agent.id, name: agent.name, mode: agent.mode, online: !!view.online },
+        worktree: nameFor(agent.id),
+        sessionId: registry.sessionFor(agent.id),
+        contract: {
+          current: cur ? cur.version : null,
+          acknowledged: ack ? ack.version : null,
+          behind: !!(cur && ack && ack.version !== cur.version),
+          missing: !ack,
+        },
+        hub: { version: config.version || '0.0.0', proto: PROTO, transports: { poll: true, sse: true, ws: true } },
+        limits: { pollTimeoutSec: config.pollTimeout, wakeTimeoutSec: config.wakeTimeout },
+      });
       return true;
     }
 
