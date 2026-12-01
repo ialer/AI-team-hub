@@ -63,8 +63,24 @@ function extract(text, pattern) {
   }
 }
 
-/** Parse newline-delimited JSON and pull the fields we care about. */
-function parseNdjson(raw, { textField = 'text', sessionField = 'sessionId' } = {}) {
+/**
+ * Parse newline-delimited JSON and pull the fields we care about.
+ *
+ * Two producers, two shapes, one parser. dsh emits `{"type":"final",...,"usage":{totalTokens}}`;
+ * hermes emits `{"type":"result",...,"tokens":{"input","output","total"}}`. Everything
+ * here defaults to dsh's shape so existing configs keep working.
+ */
+function parseNdjson(raw, {
+  textField = 'text',
+  sessionField = 'sessionId',
+  // Which row type carries the answer: 'final' (dsh) or 'result' (hermes).
+  finalType = 'final',
+  // Where the token counts live on that row, and what the three keys are called.
+  usagePath = 'usage',
+  usageInput = 'inputTokens',
+  usageOutput = 'outputTokens',
+  usageTotal = 'totalTokens',
+} = {}) {
   let text = '';
   let sessionId = '';
   let error = '';
@@ -82,18 +98,20 @@ function parseNdjson(raw, { textField = 'text', sessionField = 'sessionId' } = {
     let o;
     try { o = JSON.parse(s); } catch { continue; }
     if (o.type === 'session' && o.sessionId) sessionId = o.sessionId;
-    if (o.type === 'final') {
+    if (o.type === finalType || o.type === 'final') {
       if (o.sessionId) sessionId = o.sessionId;
+      if (o[sessionField]) sessionId = o[sessionField];
       if (typeof o.text === 'string') text = o.text;
       if (o.reason && o.reason.kind === 'error') error = o.reason.error && o.reason.error.message;
     }
-    if (o.usage && typeof o.usage === 'object') {
+    const u = o[usagePath];
+    if (u && typeof u === 'object') {
       // Keep the largest figure seen: step_end rows may repeat the same turn.
-      const t = Number(o.usage.totalTokens) || 0;
-      if (t >= totalTokens) {
+      const t = Number(u[usageTotal]) || 0;
+      if (t >= totalTokens && t > 0) {
         totalTokens = t;
-        inputTokens = Number(o.usage.inputTokens) || 0;
-        outputTokens = Number(o.usage.outputTokens) || 0;
+        inputTokens = Number(u[usageInput]) || 0;
+        outputTokens = Number(u[usageOutput]) || 0;
         sawUsage = true;
       }
     }
