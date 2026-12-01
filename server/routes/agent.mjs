@@ -1,4 +1,5 @@
 import { sendJson, readBody, authenticateAgent } from '../http.mjs';
+import { ensure } from '../workspace/index.mjs';
 
 export function createAgentRoutes(ctx) {
   const { config, hub, registry, sse, wakeQueue, sessions, log, contract } = ctx;
@@ -52,6 +53,9 @@ export function createAgentRoutes(ctx) {
         ok: true,
         agent: { id: agent.id, name: agent.name, mode: agent.mode },
         sessionId: registry.sessionFor(agent.id),
+        // The hub owns the workspace layout, so the connector never has to
+        // guess where its agent is supposed to run.
+        workspace: ensure(agent.id).private,
         contract: contract.current(),
         transports: {
           poll: `/api/agent/poll?agent=${encodeURIComponent(agent.id)}`,

@@ -202,19 +202,16 @@ async function main() {
   const driver = getAdapter(driverId);
   if (!driver) throw new Error(`unknown driver "${driverId}" — available: ${listAdapters().map((a) => a.id).join(', ')}`);
 
-  // 【新增】切换到工作区目录
-  const workspacePath = args.workspace || cfg.workspace;
-  if (!workspacePath) {
-    console.error('workspace path is required — use --workspace <path> or config.workspace');
-    process.exit(2);
-  }
-  if (!fs.existsSync(workspacePath)) {
+  const log = makeLog(args.verbose);
+
+  // The workspace belongs to the hub, not to this file: the hub hands the
+  // path back on hello and the driver runs inside it. A local value still wins
+  // when an operator wants to pin an agent to one directory.
+  let workspacePath = args.workspace || cfg.workspace || '';
+  if (workspacePath && !fs.existsSync(workspacePath)) {
     fs.mkdirSync(workspacePath, { recursive: true });
   }
-  process.chdir(workspacePath);
-  log(`workspace: ${process.cwd()}`);
 
-  const log = makeLog(args.verbose);
   log(`connector up — agent=${agentId} driver=${driverId} hub=${hubBase}`);
 
   const auth = { 'X-Agent-Id': agentId, 'X-Agent-Token': token };
@@ -234,7 +231,9 @@ async function main() {
     body: JSON.stringify({ sessionId }),
   });
   if (hello.sessionId) sessionId = hello.sessionId;
+  if (!workspacePath && hello.workspace) workspacePath = hello.workspace;
   log(`hello ok (session=${sessionId || 'none'})`);
+  if (workspacePath) log(`workspace: ${workspacePath}`);
 
   /* Team contract: the hub hands it over on connect; this agent persists it
      locally and confirms the version it is now running on. */
@@ -327,7 +326,9 @@ async function main() {
       const result = await driver.wake({
         text: contractPrefix + ev.text,
         sessionId: ev.sessionId || sessionId,
-        config: driverConfig,
+        // The driver's cwd is the isolated workspace: two agents never
+        // write into the same directory unless the hub says so.
+        config: workspacePath ? { ...driverConfig, cwd: workspacePath } : driverConfig,
       });
       if (result.sessionId) sessionId = result.sessionId;
 
