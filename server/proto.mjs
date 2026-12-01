@@ -121,7 +121,8 @@ export function buildManifest(config) {
       wakeTimeoutSec: config.wakeTimeout,
       // A connector reports its conversation's token total in hello and reply;
       // past sessionWarnRatio of this budget the hub advises wrapping up.
-      sessionTokenBudget: config.sessionTokenBudget,
+      // Zero means "not configured" — always a number, never an absent key.
+      sessionTokenBudget: Number(config.sessionTokenBudget) || 0,
     },
 
     // Features whose contract is not visible from an endpoint alone. A client

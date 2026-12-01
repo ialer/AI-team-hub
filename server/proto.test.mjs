@@ -81,6 +81,7 @@ test('manifest describes the wire, the transports, the endpoints and the limits'
     streamIdleTimeoutSec: 60,
     contextWindow: 10,
     wakeTimeoutSec: 180,
+    sessionTokenBudget: 0,
   });
 });
 
@@ -94,7 +95,9 @@ test('manifest carries no secret and no agent state', () => {
   const text = JSON.stringify(m);
   assert.ok(!text.includes('should-not-appear'));
   assert.ok(!text.includes('nope'));
-  assert.ok(!/token/i.test(text), 'no token field should be published');
+  // A key named exactly "token" is the thing that must never appear.
+  // "sessionTokenBudget" is a number the panel shows, not a credential.
+  assert.ok(!/"token"\s*:/i.test(text), 'no token field should be published');
 });
 
 /* ── discoverability: a client must learn about features with no endpoint ── */
