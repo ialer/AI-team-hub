@@ -11,6 +11,8 @@
  * once.
  */
 import crypto from 'node:crypto';
+import { runGates } from './discussions/gates.mjs';
+import { similarity } from './discussions/similarity.mjs';
 
 /** Cheap, dependency-free estimate. Fine for budgeting, not for accounting. */
 function estimateTokens(text) {
@@ -18,22 +20,6 @@ function estimateTokens(text) {
   // CJK is roughly one token per character; Latin is roughly one per four.
   const cjk = (s.match(/[\u3400-\u9fff\uf900-\ufaff]/g) || []).length;
   return cjk + Math.ceil((s.length - cjk) / 4);
-}
-
-/** Jaccard similarity over character bigrams — a crude "did anyone say anything new" check. */
-function similarity(a, b) {
-  const grams = (s) => {
-    const g = new Set();
-    const t = String(s || '').replace(/\s+/g, '');
-    for (let i = 0; i < t.length - 1; i++) g.add(t.slice(i, i + 2));
-    return g;
-  };
-  const A = grams(a);
-  const B = grams(b);
-  if (!A.size || !B.size) return 0;
-  let inter = 0;
-  for (const x of A) if (B.has(x)) inter++;
-  return inter / (A.size + B.size - inter);
 }
 
 const DEFAULTS = {
@@ -169,32 +155,29 @@ export class DiscussionManager {
       return this._runParallel(record, state);
     }
 
-    const deadline = Date.now() + record.policy.timeoutSec * 1000;
+    state.deadline = Date.now() + record.policy.timeoutSec * 1000;
+    state.acceptedTurns = 0;
+    state.recentTexts = [];
 
-    // `n` counts accepted contributions; listens do not consume a turn, so a
-    // separate attempt counter keeps the loop bounded.
+    // Listens do not consume a turn, so a separate attempt counter keeps the
+    // loop bounded.
     const maxAttempts = record.policy.maxTurns * Math.max(record.participants.length, 2) * 2;
     let attempts = 0;
-    let n = 0;
 
-    while (n < record.policy.maxTurns) {
+    while (state.acceptedTurns < record.policy.maxTurns) {
       if (state.stopped) break;
       if (++attempts > maxAttempts) { this._finish(record.id, 'no-progress', 'too many declined turns'); return; }
 
-      // Gate 1: wall clock
-      if (Date.now() > deadline) { this._finish(record.id, 'timeout', 'discussion timeout'); return; }
+      // Gates that fire before asking for the next contribution.
+      const pre = runGates('pre-turn', record, state);
+      if (pre) { this._finish(record.id, pre.status, pre.reason); return; }
 
-      // Gate 2: token budget
-      if (record.tokens >= record.policy.maxTokens) {
-        this._finish(record.id, 'budget', 'token budget exhausted'); return;
-      }
-
-      const speaker = await this._pickSpeaker(record, state, n + 1);
+      const speaker = await this._pickSpeaker(record, state, state.acceptedTurns + 1);
       if (state.stopped) break;
       if (!speaker) { this._finish(record.id, 'no-speaker', 'no eligible speaker left'); return; }
 
-      const ctx = this._buildPrompt(record, speaker, n + 1, state);
-      this.log.line(`discussion ${record.id} turn ${n + 1} → ${speaker}`);
+      const ctx = this._buildPrompt(record, speaker, state.acceptedTurns + 1, state);
+      this.log.line(`discussion ${record.id} turn ${state.acceptedTurns + 1} → ${speaker}`);
 
       const reply = await this._ask(record, speaker, ctx, state);
       if (state.stopped) break;
@@ -220,10 +203,10 @@ export class DiscussionManager {
       }
 
       /* ── accepted the turn ── */
-      n += 1;
+      state.acceptedTurns += 1;
       state.turnsInQuestion += 1;
       record.turns.push({
-        n,
+        n: state.acceptedTurns,
         speaker,
         at: Date.now(),
         text: reply.text,
@@ -235,23 +218,12 @@ export class DiscussionManager {
       this.store.set(record.id, record);
       this.sse.broadcast('discussion', record);
 
-      // Gate 3: stop keywords
-      const hit = (record.policy.stopOn || []).find((k) => k && reply.text.includes(k));
-      if (hit) { this._finish(record.id, 'keyword', `stop keyword "${hit}"`); return; }
-
-      // Gate 4: convergence — nobody is adding anything new
-      state.recent.push(reply.text);
-      if (state.recent.length > record.policy.convergenceRounds) state.recent.shift();
-      if (state.recent.length === record.policy.convergenceRounds) {
-        const sims = [];
-        for (let i = 1; i < state.recent.length; i++) {
-          sims.push(similarity(state.recent[i - 1], state.recent[i]));
-        }
-        if (sims.length && sims.every((s) => s > 0.9)) {
-          this._finish(record.id, 'converged', 'contributions stopped changing');
-          return;
-        }
-      }
+      // Gates that fire once the contribution is on the record.
+      state.roundTexts = [reply.text];
+      state.recentTexts.push(reply.text);
+      if (state.recentTexts.length > record.policy.convergenceRounds) state.recentTexts.shift();
+      const post = runGates('post-turn', record, state);
+      if (post) { this._finish(record.id, post.status, post.reason); return; }
 
       // Gate 5: the current question has had its share of turns
       const perQ = record.policy.turnsPerQuestion || 2;
@@ -260,7 +232,10 @@ export class DiscussionManager {
       }
     }
 
-    if (!state.stopped) this._finish(record.id, 'max-turns', `reached ${record.policy.maxTurns} turns`);
+    if (!state.stopped) {
+      const fin = runGates('final', record, state);
+      if (fin) { this._finish(record.id, fin.status, fin.reason); return; }
+    }
   }
 
   /**
@@ -270,16 +245,18 @@ export class DiscussionManager {
    */
   async _runParallel(record, state) {
     const P = record.policy;
-    const deadline = Date.now() + P.timeoutSec * 1000;
+    state.deadline = Date.now() + P.timeoutSec * 1000;
+    state.acceptedTurns = 0;
+    state.recentTexts = [];
+    state.parallel = true;
     const parts = record.participants.slice();
     const questions = record.questions && record.questions.length ? record.questions : [null];
-    let accepted = 0;
 
     for (let qi = 0; qi < questions.length; qi++) {
       if (state.stopped) break;
-      if (Date.now() > deadline) { this._finish(record.id, 'timeout', 'discussion timeout'); return; }
-      if (record.tokens >= P.maxTokens) { this._finish(record.id, 'budget', 'token budget exhausted'); return; }
-      if (accepted >= P.maxTurns) break;
+      const pre = runGates('pre-turn', record, state);
+      if (pre) { this._finish(record.id, pre.status, pre.reason); return; }
+      if (state.acceptedTurns >= P.maxTurns) break;
 
       state.questionIndex = qi;
       const question = questions[qi];
@@ -302,7 +279,7 @@ export class DiscussionManager {
           record.skips.push({ speaker, question: qi, at: Date.now() });
           continue;
         }
-        accepted += 1;
+        state.acceptedTurns += 1;
         const turn = {
           n: record.turns.length + 1,
           speaker,
@@ -321,20 +298,15 @@ export class DiscussionManager {
 
       if (!roundTurns.length) continue; // everyone passed this question
 
-      // Gate: convergence — the independent answers ended up identical.
-      if (roundTurns.length >= 2) {
-        const sims = [];
-        for (let i = 1; i < roundTurns.length; i++) sims.push(similarity(roundTurns[i - 1].text, roundTurns[i].text));
-        if (sims.every((s) => s > 0.9)) { this._finish(record.id, 'converged', 'contributions stopped changing'); return; }
-      }
-
-      // Gate: stop keywords.
-      const hit = (P.stopOn || []).find((k) => k && roundTurns.some((x) => x.text.includes(k)));
-      if (hit) { this._finish(record.id, 'keyword', `stop keyword "${hit}"`); return; }
+      // Gates: this round's independent answers, compared against each other.
+      state.roundTexts = roundTurns.map((t) => t.text);
+      state.recentTexts = state.roundTexts.slice();
+      const post = runGates('post-turn', record, state);
+      if (post) { this._finish(record.id, post.status, post.reason); return; }
 
       // Synthesis: one speaker reconciles the parallel answers before moving on.
       if (P.synthesize !== false && questions.length > 1) {
-        if (Date.now() > deadline) { this._finish(record.id, 'timeout', 'discussion timeout'); return; }
+        if (Date.now() > state.deadline) { this._finish(record.id, 'timeout', 'discussion timeout'); return; }
         const speaker = parts[qi % parts.length];
         this.log.line(`discussion ${record.id} round ${qi + 1} synthesis → ${speaker}`);
         const prompt = this._buildPrompt(record, speaker, record.turns.length + 1, state);
