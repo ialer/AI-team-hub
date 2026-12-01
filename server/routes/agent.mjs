@@ -112,6 +112,10 @@ export function createAgentRoutes(ctx) {
           stream: '/api/agent/stream',
           ws: `/ws?role=agent&agent=${encodeURIComponent(agent.id)}&token=<token>`,
         },
+        // The hub owns these numbers. A connector that keeps its own copy
+        // drifts, and the drift shows up as "the driver gave up while the hub
+        // still thought the turn was running".
+        limits: { pollTimeoutSec: config.pollTimeout, wakeTimeoutSec: config.wakeTimeout },
       });
       return true;
     }

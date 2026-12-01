@@ -204,6 +204,12 @@ async function main() {
 
   const log = makeLog(args.verbose);
 
+  // The hub's wake timeout is the single source of truth. A driver allowed to
+  // run longer than the hub waits produces the worst case: the hub gives up,
+  // the connector keeps the slot, and the next mention queues behind a turn
+  // nobody is waiting for any more.
+  let hubWakeMs = 0;
+
   // The hub publishes a *name*, not a path: it cannot know where this machine
   // puts its files. Resolve the name here, under the same home the contract
   // file uses. A local value still wins when an operator pins a directory.
@@ -259,6 +265,11 @@ async function main() {
     worktreePath = path.join(os.homedir(), '.ath', 'worktrees', name);
     fs.mkdirSync(worktreePath, { recursive: true });
   }
+  const applyHubLimits = (h) => {
+    const sec = Number(h && h.limits && h.limits.wakeTimeoutSec) || 0;
+    if (sec > 0) hubWakeMs = sec * 1000;
+  };
+  applyHubLimits(hello);
   log(`hello ok (session=${sessionId || 'none'})`);
   if (worktreePath) log(`worktree: ${worktreePath}`);
 
@@ -353,6 +364,13 @@ async function main() {
       const contractPrefix = contract
         ? `【团队契约 v${contract.version}】\n${contract.text}\n\n`
         : '';
+      // The hub's wake timeout wins: a driver allowed to run past it occupies
+      // the slot for a turn nobody is waiting for any more.
+      const localMs = Number(driverConfig.timeoutMs) || 0;
+      const driverTimeout = hubWakeMs > 0
+        ? (localMs > 0 ? Math.min(localMs, hubWakeMs) : hubWakeMs)
+        : localMs;
+
       const result = await driver.wake({
         text: contractPrefix + ev.text,
         sessionId: ev.sessionId || sessionId,
@@ -362,6 +380,7 @@ async function main() {
         config: {
           ...driverConfig,
           ...(driverConfig.cwd || !worktreePath ? {} : { cwd: worktreePath }),
+          ...(driverTimeout > 0 ? { timeoutMs: driverTimeout } : {}),
         },
       });
       if (result.sessionId) sessionId = result.sessionId;
@@ -388,10 +407,6 @@ async function main() {
   }
 }
 
-main().catch((e) => {
-  console.error(`fatal: ${e.stack || e.message}`);
-  process.exit(1);
-});
 main().catch((e) => {
   console.error(`fatal: ${e.stack || e.message}`);
   process.exit(1);
