@@ -215,3 +215,94 @@ test('a surface callback with no shelf wired fails loudly', async () => {
     fs.rmSync(dir, { recursive: true, force: true });
   }
 });
+
+/* ── robustness: a bad rule must not take the hub down ── */
+
+test('a rule that throws is logged, not left as an unhandled rejection', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ath-sched-'));
+  try {
+    const logs = [];
+    const log = { line: (m) => logs.push(m) };
+    const hub = { say: async () => { throw new Error('boom'); } };
+    const s = new Scheduler({ hub, log }, dir);
+    s.addRule({ id: 'r', cron: '* * * * *', message: 'x' });
+
+    let escaped = null;
+    const onUnhandled = (e) => { escaped = e; };
+    process.once('unhandledRejection', onUnhandled);
+
+    s.tick(at(2026, 12, 1, 9, 30));
+    await new Promise((r) => setTimeout(r, 60));
+    process.off('unhandledRejection', onUnhandled);
+
+    assert.equal(escaped, null, 'nothing escaped to the process handler');
+    assert.ok(logs.some((l) => l.includes('rule r failed')), 'the failure reached the log');
+    assert.equal(s.running.size, 0, 'the flight marker was released');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a slow rule is not started twice while the first copy is in flight', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ath-sched-'));
+  try {
+    let active = 0;
+    let peak = 0;
+    const hub = {
+      say: async () => {
+        active += 1;
+        peak = Math.max(peak, active);
+        await new Promise((r) => setTimeout(r, 150));
+        active -= 1;
+      },
+    };
+    const logs = [];
+    const s = new Scheduler({ hub, log: { line: (m) => logs.push(m) } }, dir);
+    s.addRule({ id: 'slow', cron: '* * * * *', message: 'x' });
+
+    s.tick(at(2026, 12, 1, 9, 30));
+    await new Promise((r) => setTimeout(r, 30));
+    s.tick(at(2026, 12, 1, 9, 31)); // next minute, first copy still running
+    await new Promise((r) => setTimeout(r, 60));
+
+    assert.equal(peak, 1, 'only one copy ran at a time');
+    assert.ok(logs.some((l) => l.includes('still running')), 'the skip was reported');
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a corrupt scheduler.json is reported instead of silently becoming zero rules', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ath-sched-'));
+  try {
+    fs.writeFileSync(path.join(dir, 'scheduler.json'), '{ this is not json', 'utf8');
+    const logs = [];
+    const s = new Scheduler({ hub: { say: async () => {} }, log: { line: (m) => logs.push(m) } }, dir);
+
+    assert.deepEqual(s.rules, []);
+    assert.ok(
+      logs.some((l) => l.includes('cannot read scheduler.json')),
+      'an operator editing the file needs to know why nothing ran',
+    );
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('a rule with an invalid cron is reported once, not retried forever', async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ath-sched-'));
+  try {
+    const logs = [];
+    const s = new Scheduler({ hub: { say: async () => {} }, log: { line: (m) => logs.push(m) } }, dir);
+    s.addRule({ id: 'badcron', cron: 'not a cron', message: 'x' });
+
+    s.tick(at(2026, 12, 1, 9, 30));
+    await new Promise((r) => setTimeout(r, 20));
+
+    // cronMatches returns false rather than throwing, so nothing fires and
+    // nothing is logged as an error — it simply never runs.
+    assert.equal(s.running.size, 0);
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});

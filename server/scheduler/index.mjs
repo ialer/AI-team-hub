@@ -55,6 +55,9 @@ export class Scheduler {
     this.rules = this.loadRules();
     this.timer = null;
     this.lastTick = ''; // minute key, so a rule fires at most once per minute
+    // Rules currently mid-flight. A 90-second webhook must not start a second
+    // copy of itself when the next minute ticks.
+    this.running = new Set();
   }
 
   loadRules() {
@@ -62,8 +65,15 @@ export class Scheduler {
     if (!fs.existsSync(file)) return [];
     try {
       const parsed = JSON.parse(fs.readFileSync(file, 'utf8'));
-      return Array.isArray(parsed) ? parsed : [];
-    } catch {
+      if (!Array.isArray(parsed)) {
+        this.log.line?.('scheduler: scheduler.json is not an array, ignoring it');
+        return [];
+      }
+      return parsed;
+    } catch (e) {
+      // Silence here means an operator edits the file, nothing happens, and
+      // there is nothing in the log to explain why.
+      this.log.line?.(`scheduler: cannot read scheduler.json (${e.message}), starting with no rules`);
       return [];
     }
   }
@@ -93,16 +103,31 @@ export class Scheduler {
 
     for (const rule of this.rules) {
       if (rule.enabled === false) continue;
+      let due = false;
       try {
-        if (cronMatches(rule.cron, now)) void this.trigger(rule);
+        due = cronMatches(rule.cron, now);
       } catch (e) {
-        console.error(`scheduler: rule ${rule.id} failed: ${e.message}`);
+        this.log.line?.(`scheduler: rule ${rule.id} has a bad cron: ${e.message}`);
+        continue;
       }
+      if (!due) continue;
+
+      if (this.running.has(rule.id)) {
+        this.log.line?.(`scheduler: rule ${rule.id} still running, skipping this minute`);
+        continue;
+      }
+
+      // A rule that throws must not take the hub down with it: the rejection is
+      // handled here, and the flight marker is released either way.
+      this.running.add(rule.id);
+      this.trigger(rule)
+        .catch((e) => this.log.line?.(`scheduler: rule ${rule.id} failed: ${e.message}`))
+        .finally(() => this.running.delete(rule.id));
     }
   }
 
   async trigger(rule) {
-    console.log(`scheduler: triggering ${rule.id}`);
+    this.log.line?.(`scheduler: triggering ${rule.id}`);
     const cb = rule.callback || { type: 'message' };
 
     if (cb.type === 'message' || !cb.type) {
@@ -153,9 +178,9 @@ export class Scheduler {
           body: JSON.stringify(cb.body || { id: rule.id, at: Date.now() }),
           signal: AbortSignal.timeout(cb.timeoutMs || 10_000),
         });
-        console.log(`scheduler: webhook ${rule.id} → ${res.status}`);
+        this.log.line?.(`scheduler: webhook ${rule.id} → ${res.status}`);
       } catch (e) {
-        console.error(`scheduler: webhook ${rule.id} failed: ${e.message}`);
+        this.log.line?.(`scheduler: webhook ${rule.id} failed: ${e.message}`);
       }
       return;
     }
@@ -163,7 +188,7 @@ export class Scheduler {
     if (cb.type === 'chain') {
       const next = this.rules.find((r) => r.id === cb.nextRuleId);
       if (!next) {
-        console.error(`scheduler: chain ${rule.id} → missing rule ${cb.nextRuleId}`);
+        this.log.line?.(`scheduler: chain ${rule.id} → missing rule ${cb.nextRuleId}`);
         return;
       }
       await this.trigger(next);
