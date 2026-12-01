@@ -225,7 +225,12 @@ async function main() {
   try { usage = { total: 0, turns: 0, ...JSON.parse(fs.readFileSync(usageFile, 'utf8')) }; } catch { /* first run */ }
   const addUsage = (u) => {
     if (!u) return;
-    usage.total += Number(u.totalTokens) || 0;
+    // Not a running sum: each turn's input already contains the whole
+    // conversation, so every call reports "how long the session is right now".
+    // Adding them would count the same history once per turn and hit the budget
+    // in a handful of exchanges. Keep the largest figure seen.
+    const reported = Number(u.totalTokens) || 0;
+    if (reported > usage.total) usage.total = reported;
     usage.turns += 1;
     try {
       fs.mkdirSync(path.dirname(usageFile), { recursive: true });
