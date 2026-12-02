@@ -1202,3 +1202,6 @@ textarea::placeholder { color: var(--text-faint); }
 .task-chip.blocked { border-color: rgba(244, 33, 46, .4); background: rgba(244, 33, 46, .08); color: #f4212e; }
 .task-chip.done { border-color: rgba(34, 197, 94, .4); background: rgba(34, 197, 94, .08); color: #22c55e; }
 .task-wait { font-size: 10.5px; color: var(--text-faint); }
+
+.task-chip.todo { border-color: rgba(148, 163, 184, .35); }
+.task-chip.doing { border-color: rgba(29, 155, 240, .45); background: rgba(29, 155, 240, .08); color: #4db8ff; }

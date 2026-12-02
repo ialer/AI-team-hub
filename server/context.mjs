@@ -49,17 +49,12 @@ export function createContext() {
     tokenStore.ensure(agent.id);
   }
   const contract = createContract({ contractFile: config.contractFile, dataDir: config.dataDir, log });
-  // Coordination tasks are the state a conversation cannot hold: who asked,
-  // who owns it, and what it is waiting for. Without them a five-day request
-  // was re-derived from chat history by every agent that touched it.
-  //
-  // Separate file from the panel's tasks.json on purpose: that one is an array
-  // the operator edits by hand, this one is a keyed store the hub writes. Same
-  // word, different shape — sharing a file would make each read the other's
-  // format as empty.
-  const tasks = new TaskStore(new JsonStore(config.dataDir, 'coordination.json'));
+  // Tasks are the state a conversation cannot hold: who asked, who owns it,
+  // and what it is waiting for. One store serves both sides — the panel lists
+  // and edits tasks, the hub reads them to know who is blocked on whom.
+  const tasks = new TaskStore({ dataDir: config.dataDir, log });
   const hub = new Hub({ config, log, messages, registry, sse, wakeQueue, dialogs, contract, tasks });
-  const surfaces = createSurfaces({ dataDir: config.dataDir, log });
+  const surfaces = createSurfaces({ dataDir: config.dataDir, log, taskStore: tasks });
   const storage = createStorage({ dataDir: config.dataDir, storage: config.storage, log });
 
   /* ── runtime-joined agents ──

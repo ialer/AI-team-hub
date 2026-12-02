@@ -409,8 +409,11 @@ function renderArtifacts(list) {
 /* ── coordination tasks ────────────────────────────────
    A message that belongs to a task says so, so a thread has a name and a
    state instead of being reconstructed from prose every time. */
+// The panel's original three (todo / doing / done) plus the two a conversation
+// needs: a task someone is waiting on, and one that cannot proceed.
 const TASK_STATUS_LABEL = {
-  open: '进行中', awaiting: '等待中', blocked: '受阻', done: '完成', cancelled: '已取消',
+  todo: '待办', doing: '进行中', awaiting: '等待中',
+  blocked: '受阻', done: '完成', cancelled: '已取消',
 };
 
 function taskLabel(t, id) {
@@ -423,7 +426,7 @@ function renderTaskChip(taskId) {
   if (!taskId) return '';
   const t = state.tasks[taskId];
   return '<div class="task-line">'
-    + '<button type="button" class="task-chip ' + escapeHtml((t && t.status) || 'open') + '"'
+    + '<button type="button" class="task-chip ' + escapeHtml((t && t.status) || 'todo') + '"'
     + ' data-task="' + escapeHtml(taskId) + '"'
     + ' title="查看任务">📋 ' + escapeHtml(taskLabel(t, taskId)) + '</button>'
     + (t && t.waitingOn
@@ -438,7 +441,7 @@ function renderTaskChips() {
     const t = state.tasks[chip.dataset.task];
     if (!t) continue;
     chip.textContent = '📋 ' + taskLabel(t, t.id);
-    chip.className = 'task-chip ' + (t.status || 'open');
+    chip.className = 'task-chip ' + (t.status || 'todo');
     const wait = chip.parentElement.querySelector('.task-wait');
     if (wait) {
       if (t.waitingOn) wait.textContent = '等 ' + t.waitingOn + (t.waitingFor ? '：' + t.waitingFor : '');

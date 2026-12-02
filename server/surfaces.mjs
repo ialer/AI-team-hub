@@ -10,6 +10,7 @@
  */
 import fs from 'node:fs';
 import path from 'node:path';
+import { TaskStore } from './tasks.mjs';
 
 /**
  * Turn a caller-supplied name into a safe, single path segment.
@@ -23,7 +24,11 @@ function safeName(input, ext = '') {
   return ext && !base.toLowerCase().endsWith(ext) ? base + ext : base;
 }
 
-export function createSurfaces({ dataDir, log }) {
+export function createSurfaces({ dataDir, log, taskStore = null }) {
+  // The hub passes its store so there is exactly one. A caller that builds
+  // surfaces alone (tests, a script) gets its own — the file is the same
+  // either way, and the store notices edits made outside it.
+  const store = taskStore || new TaskStore({ dataDir, log });
   /* Who put each item on the shelf. Kept beside the data (not inside it) so
      markdown stays clean and binary files can be attributed at all. */
   const authorsFile = path.join(dataDir, 'surface-authors.json');
@@ -52,7 +57,6 @@ export function createSurfaces({ dataDir, log }) {
 
   const docsDir = path.join(dataDir, 'docs');
   const filesDir = path.join(dataDir, 'files');
-  const tasksFile = path.join(dataDir, 'tasks.json');
   fs.mkdirSync(docsDir, { recursive: true });
   fs.mkdirSync(filesDir, { recursive: true });
 
@@ -91,58 +95,47 @@ export function createSurfaces({ dataDir, log }) {
     },
   };
 
-  /* ── tasks: one JSON array ───────────────────────────── */
+  /* ── tasks: one JSON array, shared with the hub ────────
+     The panel and the coordination record are the same tasks. This surface
+     reads and writes through the shared store so a status the operator sets
+     here is the status the hub acts on — two stores of one word was how a
+     message thread and its task could disagree. */
   const tasks = {
     id: 'tasks',
     label: '任务',
     async list() {
-      let all = [];
-      try { all = JSON.parse(fs.readFileSync(tasksFile, 'utf8')); } catch { /* empty */ }
-      return (Array.isArray(all) ? all : []).map((t) => ({
+      const all = store ? store.list({ limit: 500 }) : [];
+      return all.map((t) => ({
         id: t.id,
         title: t.title || t.id,
-        meta: [t.status || 'todo', t.owner ? '@' + t.owner : null].filter(Boolean).join(' · '),
+        meta: store ? store.meta(t) : (t.status || 'todo'),
       }));
     },
     async fetch(id) {
-      let all = [];
-      try { all = JSON.parse(fs.readFileSync(tasksFile, 'utf8')); } catch { /* empty */ }
-      const t = (all || []).find((x) => x.id === id);
+      const t = store ? store.get(id) : null;
       if (!t) throw new Error('not found');
       return { mime: 'application/json', content: JSON.stringify(t, null, 2) };
     },
-    /** Upsert or delete one task; the whole array is rewritten atomically. */
+    /** Upsert or delete one task. The store owns the atomic write. */
     async write({ upsert, remove }) {
-      let all = [];
-      try { all = JSON.parse(fs.readFileSync(tasksFile, 'utf8')); } catch { /* empty */ }
-      if (!Array.isArray(all)) all = [];
-
+      if (!store) throw Object.assign(new Error('task store unavailable'), { status: 503 });
       if (remove) {
-        const before = all.length;
-        all = all.filter((x) => x && x.id !== remove);
-        if (all.length === before) throw Object.assign(new Error('not found'), { status: 404 });
+        if (!store.remove(String(remove))) {
+          throw Object.assign(new Error('not found'), { status: 404 });
+        }
       } else {
         const t = upsert || {};
         const id = String(t.id || '').trim();
         if (!id) throw Object.assign(new Error('task needs an id'), { status: 400 });
-        const clean = {
-          id,
-          title: String(t.title || id).slice(0, 200),
-          status: String(t.status || 'todo').slice(0, 32),
-          ...(t.owner ? { owner: String(t.owner).slice(0, 64) } : {}),
-        };
-        const i = all.findIndex((x) => x && x.id === id);
-        if (i >= 0) all[i] = { ...all[i], ...clean };
-        else all.push(clean);
+        if (store.get(id)) store.update(id, { ...t, id });
+        else store.create({ ...t, id });
       }
-
-      const tmp = `${tasksFile}.${process.pid}.tmp`;
-      fs.writeFileSync(tmp, JSON.stringify(all, null, 2), 'utf8');
-      fs.renameSync(tmp, tasksFile);
+      const all = store.list({ limit: 500 });
       log.line(`surface tasks write (${all.length} total)`);
-      return (remove ? all : all.filter((x) => x.id === (upsert && upsert.id))).map((x) => ({
-        id: x.id, title: x.title || x.id,
-        meta: [x.status || 'todo', x.owner ? '@' + x.owner : null].filter(Boolean).join(' · '),
+      return (remove ? all : all.filter((x) => x.id === (upsert && upsert.id))).map((t) => ({
+        id: t.id,
+        title: t.title || t.id,
+        meta: store.meta(t),
       }));
     },
   };

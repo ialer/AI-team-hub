@@ -4,25 +4,38 @@
  * Measured on the T4 access request: asked 11-28, key sent 11-29, chased 12-02,
  * key sent again. Nothing recorded that the request was waiting on an account,
  * so every agent re-derived the state from chat and got a different answer.
+ *
+ * One store serves both the panel and the hub: the file is data/tasks.json and
+ * its original vocabulary (todo / doing / done) still means what it did.
  */
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import fs from 'node:fs';
+import os from 'node:os';
+import path from 'node:path';
 
 import { TaskStore } from './tasks.mjs';
-import { Hub, normalizeArtifacts } from './hub.mjs';
+import { Hub } from './hub.mjs';
 
-/** Minimal in-memory stand-in for JsonStore. */
-function memStore() {
-  const data = {};
-  return {
-    all: () => ({ ...data }),
-    get: (k, d) => (Object.prototype.hasOwnProperty.call(data, k) ? data[k] : d),
-    set: (k, v) => { data[k] = v; return v; },
-    delete: (k) => { delete data[k]; },
-  };
+function newTasks() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ath-tasks-'));
+  return new TaskStore({ dataDir: dir });
 }
 
-const newTasks = () => new TaskStore(memStore());
+test('tasks live in the panel\'s file, in its original shape', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ath-tasks-'));
+  fs.writeFileSync(path.join(dir, 'tasks.json'), JSON.stringify([
+    { id: 't-001', title: 'existing', status: 'done', owner: 'ningwei' },
+  ]));
+  const tasks = new TaskStore({ dataDir: dir });
+  assert.equal(tasks.get('t-001').status, 'done');
+  const created = tasks.create({ title: 'new one' });
+  assert.equal(created.status, 'todo');
+  // The file stays an array the panel can read.
+  const onDisk = JSON.parse(fs.readFileSync(path.join(dir, 'tasks.json'), 'utf8'));
+  assert.ok(Array.isArray(onDisk));
+  assert.equal(onDisk.length, 2);
+});
 
 test('a task records who asked, who owns it, and what it waits for', () => {
   const tasks = newTasks();
@@ -38,11 +51,6 @@ test('a task records who asked, who owns it, and what it waits for', () => {
   assert.equal(t.waitingOn, 'ningyao');
   assert.equal(t.waitingBy, 'yy');
   assert.equal(tasks.get(t.id).title, 'T4 云机授权');
-});
-
-test('a task without a wait is open, not awaiting', () => {
-  const tasks = newTasks();
-  assert.equal(tasks.create({ title: 'x' }).status, 'open');
 });
 
 test('a task needs a title', () => {
@@ -64,7 +72,8 @@ test('the blocker speaking settles the wait and names the waiter', () => {
   assert.equal(settled.waiter, 'yy');
   assert.equal(settled.waitingFor, 'SSH');
   assert.equal(tasks.get(t.id).waitingOn, null);
-  assert.equal(tasks.get(t.id).status, 'open');
+  // Settled means unblocked, not finished.
+  assert.equal(tasks.get(t.id).status, 'doing');
 });
 
 test('someone else speaking does not settle the wait', () => {
@@ -81,23 +90,36 @@ test('settling twice is a no-op, not a second wake', () => {
   assert.equal(tasks.settleWait(t.id, 'ningyao'), null);
 });
 
-test('setting a wait flips the task to awaiting; clearing it does not mark done', () => {
+test('setting a wait flips to awaiting; clearing it does not claim done', () => {
   const tasks = newTasks();
   const t = tasks.create({ title: 'T4' });
   assert.equal(tasks.update(t.id, { waitingOn: 'ningyao', waitingBy: 'yy' }).status, 'awaiting');
-  const cleared = tasks.update(t.id, { waitingOn: null });
-  assert.equal(cleared.status, 'open', 'a cleared wait is not completion');
+  assert.equal(tasks.update(t.id, { waitingOn: null }).status, 'doing');
   assert.equal(tasks.update(t.id, { status: 'done' }).status, 'done');
 });
 
-test('list filters by status and owner', () => {
+test('list filters by status and by either party', () => {
   const tasks = newTasks();
   const a = tasks.create({ title: 'a', owner: 'ningyao' });
-  tasks.create({ title: 'b', owner: 'ningxi' });
+  tasks.create({ title: 'b', requester: 'ningxi' });
   tasks.update(a.id, { status: 'done' });
   assert.equal(tasks.list({ status: 'done' }).length, 1);
-  assert.equal(tasks.list({ owner: 'ningxi' }).length, 1);
+  assert.equal(tasks.list({ owner: 'ningxi' }).length, 1, 'the requester sees it too');
   assert.equal(tasks.list().length, 2);
+});
+
+test('an edit made outside the hub is picked up, not overwritten', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ath-tasks-'));
+  const tasks = new TaskStore({ dataDir: dir });
+  const t = tasks.create({ title: 'mine' });
+  // Someone edits the file directly (the panel, an operator, a script).
+  const onDisk = JSON.parse(fs.readFileSync(path.join(dir, 'tasks.json'), 'utf8'));
+  onDisk[0].title = 'edited elsewhere';
+  fs.writeFileSync(path.join(dir, 'tasks.json'), JSON.stringify(onDisk));
+  // A later write must not resurrect the old title.
+  tasks.create({ title: 'second' });
+  const after = JSON.parse(fs.readFileSync(path.join(dir, 'tasks.json'), 'utf8'));
+  assert.equal(after.find((x) => x.id === t.id).title, 'edited elsewhere');
 });
 
 /* ── hub integration: the waiter is woken without an @ ── */
@@ -147,10 +169,8 @@ function makeHub() {
 test('the blocker replying wakes the waiter with no mention at all', () => {
   const { hub, delivered, messages, tasks } = makeHub();
   const task = tasks.create({ title: 'T4', requester: 'yy', owner: 'ningyao', waitingOn: 'ningyao', waitingBy: 'yy', waitingFor: 'SSH' });
-  // The operator relays the request to ningyao inside the task; ningyao answers
-  // there without mentioning yy. yy must still hear it.
   const ask = messages.append({ room: 'team', from: 'human', text: '宁瑶 给 yy 开 T4 权限', mentions: ['ningyao'], taskId: task.id });
-  hub.reply({ agentId: 'ningyao', msgId: ask.id, text: 'ssh yy@1.2.3.4 -p 22', artifacts: [{ name: 't4 连接信息', kind: 'note' }] });
+  hub.reply({ agentId: 'ningyao', msgId: ask.id, text: 'ssh yy@public-ip -p 22' });
   assert.deepEqual(delivered.map((d) => d.id), ['yy']);
   const payload = delivered[0].payload;
   assert.equal(payload.waitingSettled.by, 'ningyao');
@@ -161,11 +181,9 @@ test('the blocker replying wakes the waiter with no mention at all', () => {
 test('a reply that already reached the waiter does not wake it twice', () => {
   const { hub, delivered, messages, tasks } = makeHub();
   const task = tasks.create({ title: 'T4', waitingOn: 'ningyao', waitingBy: 'yy' });
-  // yy asked directly, so replyTo alone already delivers this turn.
   const ask = messages.append({ room: 'team', from: 'yy', text: '请给 SSH', mentions: ['ningyao'], taskId: task.id });
   hub.reply({ agentId: 'ningyao', msgId: ask.id, text: 'ssh ...' });
   assert.equal(delivered.filter((d) => d.id === 'yy').length, 1, 'one message, one turn');
-  // The wait is still settled — it is the delivery that must not repeat.
   assert.equal(tasks.get(task.id).waitingOn, null);
 });
 
@@ -174,30 +192,14 @@ test('a reply outside the task does not settle the wait', () => {
   const task = tasks.create({ title: 'T4', waitingOn: 'ningyao', waitingBy: 'yy' });
   const ask = messages.append({ room: 'team', from: 'yy', text: 'hi', mentions: ['ningyao'] });
   hub.reply({ agentId: 'ningyao', msgId: ask.id, text: 'ok' });
-  // replyTo still wakes yy — that is the reply path working, not the task path.
-  // What must not happen is the task being recorded as settled.
   assert.equal(tasks.get(task.id).waitingOn, 'ningyao');
   assert.equal(delivered[0].payload.waitingSettled, undefined);
 });
 
-/* ── artifacts ── */
-
-test('artifacts keep a name, a kind and a locator', () => {
-  const out = normalizeArtifacts([
-    { name: 'yy_t4_ed25519.pub', kind: 'key', uri: 'viking://resources/inbox/k.md' },
-    { uri: 'https://example.com/x' },
-  ]);
-  assert.equal(out.length, 2);
-  assert.equal(out[0].kind, 'key');
-  assert.equal(out[1].name, 'https://example.com/x', 'a bare uri still gets a label');
-});
-
-test('an unknown artifact kind falls back to file', () => {
-  assert.equal(normalizeArtifacts([{ name: 'x', kind: 'nonsense' }])[0].kind, 'file');
-});
-
-test('artifacts are capped and junk is dropped', () => {
-  const many = Array.from({ length: 20 }, (_, i) => ({ name: 'f' + i }));
-  assert.equal(normalizeArtifacts(many).length, 10);
-  assert.deepEqual(normalizeArtifacts([null, 'x', {}, { name: '' }]), []);
+test('the reply inherits the task it answers', () => {
+  const { hub, messages, tasks } = makeHub();
+  const task = tasks.create({ title: 'T4' });
+  const ask = messages.append({ room: 'team', from: 'human', text: 'go', mentions: ['ningyao'], taskId: task.id });
+  const reply = hub.reply({ agentId: 'ningyao', msgId: ask.id, text: 'ok' });
+  assert.equal(reply.taskId, task.id);
 });

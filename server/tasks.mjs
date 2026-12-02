@@ -1,137 +1,199 @@
 /**
- * Tasks: the thing a conversation is about.
+ * Tasks: one array in data/tasks.json.
  *
- * ATH stored messages and nothing else, so a request lived entirely in prose.
- * Measured on the T4 access request: asked 11-28, key sent 11-29, chased 12-02,
- * key sent again — because no record said "waiting for the account to exist".
- * Every agent re-derived the state from chat history and got a different answer.
+ * A task is one thing seen from two sides. The panel lists it and the operator
+ * edits it; the hub reads it to know who is blocked on whom. Those were built
+ * as two stores — an array the panel rewrote per request and a keyed file the
+ * hub wrote — which meant two shapes of the same word and a file each would
+ * misread as empty. One file, one writer: this.
  *
- * A task is deliberately small: who asked, who owns it, what it is waiting for.
- * Messages carry `taskId`; the task carries the state those messages cannot.
+ * Status is a superset of the panel's original vocabulary (todo / doing / done)
+ * so existing tasks keep their meaning; `awaiting` and `blocked` are what a
+ * conversation cannot express on its own.
  */
+import fs from 'node:fs';
+import path from 'node:path';
 import crypto from 'node:crypto';
 
-export const STATUSES = ['open', 'awaiting', 'blocked', 'done', 'cancelled'];
+export const STATUSES = ['todo', 'doing', 'awaiting', 'blocked', 'done', 'cancelled'];
+
+/** Statuses a wait can move a task into or out of on its own. */
+const ACTIVE = new Set(['todo', 'doing', 'awaiting']);
 
 const MAX_TASKS = 500;
+
+const str = (v, n) => (v == null ? undefined : String(v).trim().slice(0, n) || undefined);
 
 function newId() {
   return 'tsk_' + crypto.randomBytes(6).toString('hex');
 }
 
 export class TaskStore {
-  constructor(store) {
-    this.store = store;
+  constructor({ dataDir, log = null }) {
+    this.file = path.join(dataDir, 'tasks.json');
+    this.log = log;
+    this.read();
   }
 
-  /** All tasks, newest first. */
-  list({ status, room, owner, limit = 100 } = {}) {
-    const all = Object.values(this.store.all());
-    return all
+  read() {
+    let mtime = 0;
+    try {
+      mtime = fs.statSync(this.file).mtimeMs;
+      const raw = JSON.parse(fs.readFileSync(this.file, 'utf8'));
+      this.items = Array.isArray(raw) ? raw.filter((t) => t && t.id) : [];
+    } catch {
+      this.items = [];
+    }
+    this.mtime = mtime;
+    return this.items;
+  }
+
+  /** Reload when someone else (the panel, an editor) touched the file. */
+  refresh() {
+    try {
+      if (fs.statSync(this.file).mtimeMs !== this.mtime) this.read();
+    } catch { /* file gone; keep what we have */ }
+  }
+
+  save() {
+    const tmp = `${this.file}.${process.pid}.tmp`;
+    fs.writeFileSync(tmp, JSON.stringify(this.items, null, 2), 'utf8');
+    fs.renameSync(tmp, this.file);
+    try { this.mtime = fs.statSync(this.file).mtimeMs; } catch { /* next read resets it */ }
+    this.log?.line(`tasks: saved ${this.items.length}`);
+  }
+
+  all() {
+    this.refresh();
+    return this.items.slice();
+  }
+
+  list({ status, room, owner, limit = 200 } = {}) {
+    this.refresh();
+    return this.items
       .filter((t) => (!status || t.status === status))
       .filter((t) => (!room || t.room === room))
       .filter((t) => (!owner || t.owner === owner || t.requester === owner))
-      .sort((a, b) => b.updatedAt - a.updatedAt)
-      .slice(0, limit);
+      .slice(-limit)
+      .reverse();
   }
 
   get(id) {
-    return id ? this.store.get(id, null) : null;
+    if (!id) return null;
+    this.refresh();
+    return this.items.find((t) => t.id === id) || null;
   }
 
   /**
-   * Create a task.
-   *
-   * `waitingOn`/`waitingBy` are what make a handoff visible: the pair is who
-   * the task is blocked on and who is blocked. Setting them turns a sentence
-   * ("I am waiting for your SSH details") into something the hub can act on.
+   * Add a task. A wait makes it `awaiting` without being asked: the state
+   * follows the fact, so a caller cannot record a wait and leave the task
+   * looking idle.
    */
-  create({ title, owner, requester, room, waitingOn, waitingBy, waitingFor, status, notes } = {}) {
-    const text = String(title || '').trim();
+  create({ id, title, owner, requester, room, status, waitingOn, waitingBy, waitingFor, notes } = {}) {
+    // Read first: an edit made outside the hub must survive this write.
+    this.refresh();
+    const text = str(title, 200);
     if (!text) throw new Error('task needs a title');
     const now = Date.now();
     const task = {
-      id: newId(),
-      title: text.slice(0, 200),
-      room: room || 'team',
-      owner: owner || null,
-      requester: requester || null,
-      status: STATUSES.includes(status) ? status : (waitingOn ? 'awaiting' : 'open'),
-      waitingOn: waitingOn || null,
-      waitingBy: waitingBy || null,
-      waitingFor: waitingFor ? String(waitingFor).slice(0, 300) : null,
-      notes: notes ? String(notes).slice(0, 2000) : null,
+      id: str(id, 64) || newId(),
+      title: text,
+      status: STATUSES.includes(status) ? status : (waitingOn ? 'awaiting' : 'todo'),
       createdAt: now,
       updatedAt: now,
     };
-    this.store.set(task.id, task);
+    this.assign(task, { owner, requester, room, waitingOn, waitingBy, waitingFor, notes });
+    const i = this.items.findIndex((t) => t.id === task.id);
+    if (i >= 0) this.items[i] = { ...this.items[i], ...task, createdAt: this.items[i].createdAt || now };
+    else this.items.push(task);
     this.trim();
-    return task;
+    this.save();
+    return this.get(task.id);
   }
 
-  /** Merge a patch. Unknown keys are ignored so a client cannot invent fields. */
   update(id, patch = {}) {
     const cur = this.get(id);
     if (!cur) return null;
     const next = { ...cur };
-    if (patch.title != null) next.title = String(patch.title).slice(0, 200);
+    if (patch.title != null) {
+      const t = str(patch.title, 200);
+      if (!t) throw new Error('task needs a title');
+      next.title = t;
+    }
     if (patch.status != null) {
       if (!STATUSES.includes(patch.status)) throw new Error('bad status: ' + patch.status);
       next.status = patch.status;
     }
-    if (patch.owner !== undefined) next.owner = patch.owner || null;
-    if (patch.requester !== undefined) next.requester = patch.requester || null;
-    if (patch.waitingOn !== undefined) next.waitingOn = patch.waitingOn || null;
-    if (patch.waitingBy !== undefined) next.waitingBy = patch.waitingBy || null;
-    if (patch.waitingFor !== undefined) {
-      next.waitingFor = patch.waitingFor ? String(patch.waitingFor).slice(0, 300) : null;
-    }
-    if (patch.notes !== undefined) {
-      next.notes = patch.notes ? String(patch.notes).slice(0, 2000) : null;
-    }
-    // A wait that was just set implies the task is waiting; a cleared wait does
-    // not imply it is done — the owner still has to say so.
+    this.assign(next, patch);
+    // A wait that was just set implies the task is waiting; clearing it puts
+    // the task back to doing rather than claiming it is finished.
     if (patch.waitingOn && !patch.status) next.status = 'awaiting';
-    if (patch.waitingOn === null && next.status === 'awaiting' && !patch.status) next.status = 'open';
+    if (patch.waitingOn === null && !patch.status && next.status === 'awaiting') next.status = 'doing';
     next.updatedAt = Date.now();
-    this.store.set(id, next);
+    const i = this.items.findIndex((t) => t.id === id);
+    this.items[i] = next;
+    this.save();
     return next;
   }
 
+  /** Copy the coordination fields when the patch carries them. */
+  assign(target, patch) {
+    for (const [key, max] of [
+      ['owner', 64], ['requester', 64], ['room', 64],
+      ['waitingOn', 64], ['waitingBy', 64], ['waitingFor', 300], ['notes', 2000],
+    ]) {
+      if (patch[key] !== undefined) target[key] = str(patch[key], max) ?? null;
+    }
+  }
+
+  remove(id) {
+    this.refresh();
+    const before = this.items.length;
+    this.items = this.items.filter((t) => t.id !== id);
+    if (this.items.length === before) return false;
+    this.save();
+    return true;
+  }
+
   /**
-   * The wait a message satisfies, if any.
+   * The wait a reply satisfies, if any.
    *
-   * Called after an agent replies: if the speaker is exactly who the task was
+   * Called after an agent speaks: when the speaker is exactly who the task was
    * waiting on, the wait is over and the blocked party should hear about it
    * without anyone typing an @.
    */
   settleWait(taskId, speaker) {
     const task = this.get(taskId);
-    if (!task || !task.waitingOn) return null;
-    if (task.waitingOn !== speaker) return null;
+    if (!task || !task.waitingOn || task.waitingOn !== speaker) return null;
     const waiter = task.waitingBy;
     if (!waiter || waiter === speaker) return null;
-    const settled = this.update(task.id, {
+    const waitingFor = task.waitingFor || '';
+    const task2 = this.update(task.id, {
       waitingOn: null,
       waitingBy: null,
       waitingFor: null,
-      status: 'open',
+      status: ACTIVE.has(task.status) ? 'doing' : task.status,
     });
-    return { task: settled, waiter, waitingFor: task.waitingFor || '' };
+    return { task: task2, waiter, waitingFor };
   }
 
-  /** Keep the newest N tasks; old finished ones are the first to go. */
+  /** Keep the newest N; finished tasks are the first to go. */
   trim() {
-    const all = Object.values(this.store.all());
-    if (all.length <= MAX_TASKS) return;
-    const done = all
+    if (this.items.length <= MAX_TASKS) return;
+    const excess = this.items.length - MAX_TASKS;
+    const finished = this.items
       .filter((t) => t.status === 'done' || t.status === 'cancelled')
-      .sort((a, b) => a.updatedAt - b.updatedAt);
-    let excess = all.length - MAX_TASKS;
-    for (const t of done) {
-      if (excess <= 0) break;
-      this.store.delete(t.id);
-      excess--;
-    }
+      .sort((a, b) => (a.updatedAt || 0) - (b.updatedAt || 0));
+    const drop = new Set(finished.slice(0, excess).map((t) => t.id));
+    if (drop.size) this.items = this.items.filter((t) => !drop.has(t.id));
+  }
+
+  /** One line for the panel list: status, owner, and who it is blocked on. */
+  meta(task) {
+    return [
+      task.status || 'todo',
+      task.owner ? '@' + task.owner : null,
+      task.waitingOn ? '等 @' + task.waitingOn : null,
+    ].filter(Boolean).join(' · ');
   }
 }
