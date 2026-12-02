@@ -265,7 +265,7 @@ function messageEl(m) {
       ${m.refs && m.refs.length ? `<div class="refs">${m.refs.map(refChip).join('')}</div>` : ''}
       <div class="msg-acts" role="group" aria-label="消息操作">
         <button type="button" class="msg-act" data-act="copy" title="复制这条消息">复制</button>
-        <button type="button" class="msg-act" data-act="reply" title="回复这条消息">回复</button>
+        ${m.from === 'human' ? '' : '<button type="button" class="msg-act" data-act="reply" title="回复这条消息">回复</button>'}
       </div>
     </div>`;
 
@@ -336,35 +336,37 @@ async function copyMessage(m) {
  * answers, so the recipient sees the quote and the hub can pass replyTo on.
  */
 function startReply(m) {
-  const who = whoOf(m.from);
-  const at = '@' + (who.name || m.from) + ' ';
-  const box = el.input;
-  const cur = box.value;
-  box.value = cur.startsWith(at) ? cur : at + cur.replace(/^@[^\s]+\s*/, '');
-  box.focus();
-  box.setSelectionRange(box.value.length, box.value.length);
+  // Quoting yourself answers nothing. The button is hidden for own messages;
+  // this guard covers any other path that reaches here.
+  if (!m || m.from === 'human') return;
+  // The bar above the composer already says who this answers, and replyTo is
+  // what wakes them. Typing "@name" as well said it twice and left the box
+  // dirty — the user had to delete text they never wrote.
   store.set({ replyTo: m.id });
   renderReplyBar();
+  el.input.focus();
   autosize();
 }
 
 function renderReplyBar() {
-  let bar = document.getElementById('replyBar');
+  const slot = document.getElementById('replySlot');
+  if (!slot) return;
   const id = state.replyTo;
-  if (!id) { if (bar) bar.remove(); return; }
+  // The bar lives outside .composer on purpose: that element is a three-column
+  // grid (attach / input / send) and anything prepended to it becomes a grid
+  // cell, which pushed the send button onto a second row.
+  const clear = () => { slot.innerHTML = ''; slot.hidden = true; };
+  if (!id) return clear();
   const src = document.getElementById('m' + id);
-  if (!src) { store.set({ replyTo: null }); if (bar) bar.remove(); return; }
-  if (!bar) {
-    bar = document.createElement('div');
-    bar.id = 'replyBar';
-    bar.className = 'reply-bar';
-    document.querySelector('.composer').prepend(bar);
-  }
+  if (!src) { store.set({ replyTo: null }); return clear(); }
   const who = src.querySelector('.meta .who');
-  bar.innerHTML = '<span class="rb-label">回复</span>'
+  slot.hidden = false;
+  slot.innerHTML = '<div class="reply-bar">'
+    + '<span class="rb-label">回复</span>'
     + '<span class="rb-who">' + escapeHtml(who ? who.textContent : '') + '</span>'
-    + '<button type="button" class="rb-x" aria-label="取消回复">×</button>';
-  bar.querySelector('.rb-x').onclick = () => { store.set({ replyTo: null }); renderReplyBar(); };
+    + '<button type="button" class="rb-x" aria-label="取消回复">×</button>'
+    + '</div>';
+  slot.querySelector('.rb-x').onclick = () => { store.set({ replyTo: null }); renderReplyBar(); };
 }
 
 const refChip = (r) => `<span class="ref">📎 ${escapeHtml(r.title || r.id || '')}</span>`;

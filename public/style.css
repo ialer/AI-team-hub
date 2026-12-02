@@ -359,12 +359,19 @@ main::-webkit-scrollbar-thumb {
 }
 
 /* Reply composer bar: sits above the input, shows what is being answered. */
-.reply-bar {
+/* Reply target. Sits above the composer as its own row — inside the composer
+   it would be a grid cell and displace the input. */
+.reply-slot {
+  max-width: 940px; margin: 0 auto 6px;
   display: flex;
+}
+.reply-slot[hidden] { display: none; }
+.reply-bar {
+  display: inline-flex;
   align-items: center;
   gap: 8px;
-  padding: 6px 10px;
-  margin-bottom: 6px;
+  max-width: 100%;
+  padding: 5px 10px;
   border: 1px solid var(--line);
   border-radius: 8px;
   background: rgba(29, 155, 240, .05);
@@ -650,7 +657,10 @@ textarea::placeholder { color: var(--text-faint); }
   cursor: pointer; display: grid; place-items: center;
   color: #04070d;
   background: linear-gradient(145deg, var(--cyan), #0ea5b7);
-  min-block-size: var(--target); min-inline-size: var(--target);
+  /* Sits on the last grid row, flush with the input's baseline. The touch
+     target is grown in the coarse-pointer block below, not here — a 44 px
+     minimum in the default block made the button outgrow the composer. */
+  align-self: end;
 }
 .send:active { transform: scale(.94); }
 .send:disabled { filter: grayscale(.7) brightness(.7); cursor: not-allowed; }
@@ -1039,6 +1049,7 @@ textarea::placeholder { color: var(--text-faint); }
   /* Icon buttons and the attach control are below the 44 px comfortable
      touch target; grow them only where the pointer is a finger. */
   .icon-btn, .attach { width: var(--target); height: var(--target); }
+  .send { min-block-size: var(--target); min-inline-size: var(--target); }
   .emoji-cell { min-block-size: var(--target); }
   .panel-tab { min-block-size: var(--target); }
 }
@@ -1126,4 +1137,23 @@ textarea::placeholder { color: var(--text-faint); }
     transition-duration: 0.01ms !important;
     scroll-behavior: auto !important;
   }
+}
+
+/* ── narrow screens ─────────────────────────────────────
+   Below ~560 px the header had three rows (brand, controls, members) and the
+   placeholder wrapped onto two lines, which made a one-line input look like a
+   two-line box. Everything below trims to what a phone actually needs. */
+@media (max-width: 560px) {
+  header { flex-wrap: nowrap; gap: 6px; padding-inline: 10px; }
+  /* The connection state is redundant with the dot next to the brand. */
+  .brand .sub { display: none; }
+  /* "以 [我] 发言" keeps only the picker; the words around it cost a row. */
+  .aswho > span { display: none; }
+  .aswho { padding: 0 2px; gap: 0; }
+  /* Members scroll sideways instead of stacking under the header. */
+  .members { flex: 1 1 auto; min-width: 0; overflow-x: auto; flex-wrap: nowrap; scrollbar-width: none; }
+  .members::-webkit-scrollbar { display: none; }
+  /* No hardware Enter key on a phone, so the keyboard hints are noise. */
+  .hint { display: none; }
+  .composer { margin-bottom: 8px; }
 }
