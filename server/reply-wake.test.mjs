@@ -122,3 +122,24 @@ test('a self-referencing chain terminates instead of spinning', () => {
   m.replyTo = m.id;
   assert.ok(hub.replyDepth(m) <= 50);
 });
+test('a human turn resets the depth, so a long thread keeps waking', () => {
+  const { hub, delivered, messages } = makeHub({ maxReplyWakeDepth: 2 });
+  // A long history behind the human turn must not count against the budget.
+  let old = seed(messages, { room: 'team', from: 'a', text: 'old1', mentions: [] });
+  old = hub.say({ room: 'team', from: 'b', text: 'old2', replyTo: old.id });
+  old = hub.say({ room: 'team', from: 'a', text: 'old3', replyTo: old.id });
+  const humanTurn = seed(messages, { room: 'team', from: 'human', text: 'go', mentions: [] });
+  // The seeding above woke both agents, which marks them in flight; a busy
+  // agent is queued rather than delivered, so clear that before measuring.
+  hub.clearInFlight('a', 'test');
+  hub.clearInFlight('b', 'test');
+  delivered.length = 0;
+
+  // a answers the human (nobody wakes), then the agents take two hops.
+  // Those hops must be counted from the human turn, not from the thread root.
+  const m1 = hub.say({ room: 'team', from: 'a', text: 'r1', replyTo: humanTurn.id });
+  const m2 = hub.say({ room: 'team', from: 'b', text: 'r2', replyTo: m1.id });
+  hub.say({ room: 'team', from: 'a', text: 'r3', replyTo: m2.id });
+  assert.deepEqual(delivered.map((d) => d.id), ['a', 'b']);
+  assert.ok(m1.id > 0 && m2.id > 0);
+});

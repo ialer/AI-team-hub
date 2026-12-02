@@ -200,6 +200,11 @@ export class Hub {
       seen.add(cur.id);
       cur = this.messages.find(cur.replyTo);
       if (!cur) break;
+      // A human turn ends the agent-to-agent stretch. The people in the room
+      // are steering, so the next reply is a conversation, not a loop — a
+      // plain chain length would spend the budget on a long thread and stop
+      // waking anyone halfway through it.
+      if (cur.from === 'human') break;
       depth++;
     }
     return depth;
