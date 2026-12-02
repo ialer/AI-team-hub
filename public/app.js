@@ -437,6 +437,7 @@ function renderTaskChip(taskId) {
 
 /** Refresh the chips already on screen after a task event. */
 function renderTaskChips() {
+  dedupeTaskChips();
   for (const chip of document.querySelectorAll('.task-chip[data-task]')) {
     const t = state.tasks[chip.dataset.task];
     if (!t) continue;
@@ -470,6 +471,28 @@ function showTask(id) {
   if (t.requester) parts.push('请求 ' + t.requester);
   if (t.waitingOn) parts.push('等 ' + t.waitingOn + (t.waitingFor ? '：' + t.waitingFor : ''));
   toast(parts.join(' · '));
+}
+
+/**
+ * One task chip per run of consecutive messages, not one per message.
+ *
+ * A task thread is a dozen messages that all belong to the same task; repeating
+ * its title on every bubble buries the conversation under its own label. The
+ * first message of a run carries the chip; the rest inherit it visually.
+ */
+function dedupeTaskChips() {
+  let prev = null;
+  for (const msg of el.list.querySelectorAll('.msg')) {
+    const chip = msg.querySelector('.task-chip[data-task]');
+    const line = chip && chip.parentElement;
+    if (!chip) { prev = null; continue; }
+    if (prev === chip.dataset.task) {
+      if (line) line.hidden = true;
+    } else {
+      if (line) line.hidden = false;
+      prev = chip.dataset.task;
+    }
+  }
 }
 
 const refChip = (r) => `<span class="ref">📎 ${escapeHtml(r.title || r.id || '')}</span>`;
@@ -853,6 +876,7 @@ function appendMessage(m) {
   el.list.querySelector('.empty')?.remove();
   if (m.id > state.lastId) store.set({ lastId: m.id });
   el.list.appendChild(messageEl(m));
+  dedupeTaskChips();
   scrollIfNearBottom();
 }
 
