@@ -22,6 +22,10 @@ const DEFAULTS = {
   contextWindow: 10,
   // Seconds an agent may take before the hub marks the turn failed.
   wakeTimeout: 180,
+  // How many reply hops an implicit wake (replyTo, no @) may travel. Two agents
+  // answering each other would otherwise never stop; past this depth a reply is
+  // recorded and quoted but does not start another turn.
+  maxReplyWakeDepth: 3,
   // Browser EventSource keep-alive.
   sseKeepAliveMs: 20000,
   // Agent long-poll ceiling (seconds). Agents re-issue after each reply.

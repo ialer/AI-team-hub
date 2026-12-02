@@ -85,6 +85,10 @@ export class Hub {
       // before, so existing clients see no change.
       ...(taskId ? { taskId: String(taskId).slice(0, 64) } : {}),
       ...(threadId ? { threadId: String(threadId).slice(0, 64) } : {}),
+      // The reply target was accepted and then dropped, so a message sent with
+      // the reply button carried no quote and, worse, woke nobody: the person
+      // had addressed an agent by clicking it and the hub saw only text.
+      ...(replyTo ? { replyTo: Number(replyTo) || null } : {}),
     });
 
     this.sse.broadcast('message', message);
@@ -149,7 +153,25 @@ export class Hub {
   /* ── wake routing ─────────────────────────────────────── */
 
   wake(message) {
-    const targets = (message.mentions || []).filter((id) => id !== message.from && id !== 'human');
+    const targets = new Set(
+      (message.mentions || []).filter((id) => id !== message.from && id !== 'human'),
+    );
+
+    // Replying to a message addresses its author, whether or not the text
+    // repeats their name. Without this an agent could answer a colleague
+    // through the reply button and be ignored — the reply was stored, quoted
+    // in the UI, and never delivered.
+    const parent = message.replyTo ? this.messages.find(message.replyTo) : null;
+    const author = parent && parent.from;
+    if (author && author !== message.from && author !== 'human') {
+      // Two agents answering each other forever would never settle. Bound how
+      // far the implicit wake reaches; past that, a reply is a note, not a turn.
+      const depth = this.replyDepth(message);
+      const limit = this.config.maxReplyWakeDepth ?? 3;
+      if (depth <= limit) targets.add(author);
+      else this.log.line(`no implicit wake for ${author}: reply chain ${depth} deep (limit ${limit})`);
+    }
+
     for (const agentId of targets) {
       const agent = this.registry.get(agentId);
       if (!agent || !agent.enabled) continue;
@@ -160,6 +182,27 @@ export class Hub {
       if (agent.mode === 'push') this.wakeViaAdapter(agent, message);
       else this.wakeViaQueue(agent, message);
     }
+  }
+
+  /**
+   * How many reply hops back to the root of this thread.
+   *
+   * Bounded and cycle-safe: a corrupt or self-referencing chain stops instead
+   * of spinning, and the counter is only used to decide whether an implicit
+   * wake is still a conversation or already a loop.
+   */
+  replyDepth(message) {
+    let depth = 0;
+    let cur = message;
+    const seen = new Set();
+    while (cur && cur.replyTo && depth < 50) {
+      if (seen.has(cur.id)) break;
+      seen.add(cur.id);
+      cur = this.messages.find(cur.replyTo);
+      if (!cur) break;
+      depth++;
+    }
+    return depth;
   }
 
   /** Connector path: hand the payload to a live WebSocket, else queue it. */
