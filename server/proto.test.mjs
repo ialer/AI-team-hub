@@ -105,15 +105,15 @@ test('manifest carries no secret and no agent state', () => {
 import fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 
-test('the scheduler is discoverable from the manifest alone', () => {
+test('the task model is discoverable, including that a task can verify itself', () => {
   const m = buildManifest({ version: '1.0.0', pollTimeout: 1, streamIdleTimeout: 1, contextWindow: 1, wakeTimeout: 1 });
-  assert.equal(m.features.scheduler, true);
-  assert.equal(m.scheduler.configuredIn, 'data/scheduler.json');
-  assert.match(m.scheduler.cron, /five fields/);
-  assert.deepEqual(m.scheduler.callbacks, ['message', 'surface', 'webhook', 'chain']);
-  // A rule that runs long is skipped, not stacked — worth knowing before
-  // writing one.
-  assert.match(m.scheduler.note, /at most once per minute/);
+  assert.equal(m.features.tasks, true);
+  assert.equal(m.tasks.store, 'data/tasks.json');
+  // The state vocabulary is A2A's, not an invention: a client that speaks A2A
+  // should not have to learn a second set of names.
+  assert.match(m.tasks.states, /input-required/);
+  assert.match(m.tasks.states, /completed/);
+  assert.match(m.tasks.accepts, /accept command/);
 });
 
 test('the worktree convention is discoverable, including that the name is not a path', () => {
@@ -137,7 +137,7 @@ test('every document the manifest points at actually exists', () => {
   };
   walk(m);
 
-  assert.ok(referenced.length >= 2, 'scheduler and worktree both document themselves');
+  assert.ok(referenced.length >= 2, 'tasks and worktree both document themselves');
   for (const rel of referenced) {
     const target = fileURLToPath(new URL('../' + rel, import.meta.url));
     assert.ok(fs.existsSync(target), `manifest points at a missing doc: ${rel}`);

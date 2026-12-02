@@ -38,6 +38,41 @@ export function createTaskRoutes(ctx) {
       return true;
     }
 
+    // POST /api/tasks/:id/verify — the accept command ran.
+    const mv = p.match(/^\/api\/tasks\/([A-Za-z0-9_-]+)\/verify$/);
+    if (mv && req.method === 'POST') {
+      const id = mv[1];
+      try {
+        const body = (await readBody(req)) || {};
+        const out = tasks.verify(id, body);
+        if (!out) { sendJson(res, 404, { error: 'no such task' }); return true; }
+        sse.broadcast('task', out.task);
+        const a = out.attempt;
+        log.line(`task ${id}: verify ${a.ok ? 'PASS' : 'FAIL'} exit=${a.exitCode} by=${a.by || '—'}`);
+        sendJson(res, 200, { task: view(out.task), attempt: a });
+      } catch (e) {
+        sendJson(res, 400, { error: e.message });
+      }
+      return true;
+    }
+
+    // POST /api/tasks/:id/artifacts — attach a deliverable to the task.
+    const ma = p.match(/^\/api\/tasks\/([A-Za-z0-9_-]+)\/artifacts$/);
+    if (ma && req.method === 'POST') {
+      const id = ma[1];
+      try {
+        const body = (await readBody(req)) || {};
+        const task = tasks.addArtifact(id, body);
+        if (!task) { sendJson(res, 404, { error: 'no such task' }); return true; }
+        sse.broadcast('task', task);
+        log.line(`task ${id}: artifact +"${String(body.name || body.uri || '').slice(0, 60)}"`);
+        sendJson(res, 201, { task: view(task) });
+      } catch (e) {
+        sendJson(res, 400, { error: e.message });
+      }
+      return true;
+    }
+
     const m = p.match(/^\/api\/tasks\/([A-Za-z0-9_-]+)$/);
     if (!m) return false;
     const id = m[1];

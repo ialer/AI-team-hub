@@ -26,6 +26,10 @@ const DEFAULTS = {
   // answering each other would otherwise never stop; past this depth a reply is
   // recorded and quoted but does not start another turn.
   maxReplyWakeDepth: 3,
+  // How many agent turns may pass inside one task before a human is required.
+  // Two agents answering each other with nothing new is not a conversation;
+  // six consecutive round-trips with zero progress is what this bounds.
+  maxAgentTurnsWithoutHuman: 6,
   // Browser EventSource keep-alive.
   sseKeepAliveMs: 20000,
   // Agent long-poll ceiling (seconds). Agents re-issue after each reply.

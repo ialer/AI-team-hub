@@ -1205,3 +1205,12 @@ textarea::placeholder { color: var(--text-faint); }
 
 .task-chip.todo { border-color: rgba(148, 163, 184, .35); }
 .task-chip.doing { border-color: rgba(29, 155, 240, .45); background: rgba(29, 155, 240, .08); color: #4db8ff; }
+
+/* A2A task states */
+.task-chip.submitted { border-color: rgba(148, 163, 184, .35); }
+.task-chip.working { border-color: rgba(29, 155, 240, .45); background: rgba(29, 155, 240, .08); color: #4db8ff; }
+.task-chip\[data\] { }
+.task-chip.input-required { border-color: rgba(234, 179, 8, .4); background: rgba(234, 179, 8, .08); color: #eab308; }
+.task-chip.completed { border-color: rgba(34, 197, 94, .4); background: rgba(34, 197, 94, .08); color: #22c55e; }
+.task-chip.failed, .task-chip.rejected { border-color: rgba(244, 33, 46, .4); background: rgba(244, 33, 46, .08); color: #f4212e; }
+.task-chip.canceled { opacity: .6; }

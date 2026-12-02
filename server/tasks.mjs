@@ -2,30 +2,67 @@
  * Tasks: one array in data/tasks.json.
  *
  * A task is one thing seen from two sides. The panel lists it and the operator
- * edits it; the hub reads it to know who is blocked on whom. Those were built
- * as two stores — an array the panel rewrote per request and a keyed file the
- * hub wrote — which meant two shapes of the same word and a file each would
- * misread as empty. One file, one writer: this.
+ * edits it; the hub reads it to know who is blocked on whom. One file, one
+ * writer: this.
  *
- * Status is a superset of the panel's original vocabulary (todo / doing / done)
- * so existing tasks keep their meaning; `awaiting` and `blocked` are what a
- * conversation cannot express on its own.
+ * Two rules this file exists to enforce, both learned from one incident
+ * (T4 access, 2026-12-02): a reply is not a delivery, and an agent's opinion of
+ * its own work is not evidence.
+ *
+ *   - The state vocabulary is A2A's (submitted / working / input-required /
+ *     completed / failed / canceled / rejected). A client that speaks A2A should
+ *     not have to learn a second set of names.
+ *   - Only a passing `accept` command moves a task to completed. Speech moves
+ *     it to input-required at most. Measured: ningyao said "connection info is
+ *     ready", the wait cleared, and yy never got a working SSH.
  */
 import fs from 'node:fs';
 import path from 'node:path';
 import crypto from 'node:crypto';
 
-export const STATUSES = ['todo', 'doing', 'awaiting', 'blocked', 'done', 'cancelled'];
+export const STATUSES = [
+  'submitted',
+  'working',
+  'input-required',
+  'completed',
+  'failed',
+  'canceled',
+  'rejected',
+];
 
-/** Statuses a wait can move a task into or out of on its own. */
-const ACTIVE = new Set(['todo', 'doing', 'awaiting']);
+/** States a task can still move out of. */
+export const ACTIVE = new Set(['submitted', 'working', 'input-required']);
+
+/** What an older task record might say, mapped to the A2A vocabulary. */
+const LEGACY_STATUS = {
+  todo: 'submitted',
+  doing: 'working',
+  awaiting: 'input-required',
+  blocked: 'input-required', // a blocked task is one waiting on someone
+  done: 'completed',
+  cancelled: 'canceled',
+  open: 'working',
+};
 
 const MAX_TASKS = 500;
+const MAX_ATTEMPTS = 3;
+
+/**
+ * Accept an old status name on the way in as well as on the way out.
+ *
+ * The panel's write API has taken `doing` since v0.4.1; a writer that has not
+ * been updated should not start getting silently downgraded to `submitted`.
+ */
+function normalizeStatus(value) {
+  const v = String(value || '');
+  const mapped = LEGACY_STATUS[v] || v;
+  return STATUSES.includes(mapped) ? mapped : null;
+}
 
 const str = (v, n) => (v == null ? undefined : String(v).trim().slice(0, n) || undefined);
 
-function newId() {
-  return 'tsk_' + crypto.randomBytes(6).toString('hex');
+function newId(prefix = 'tsk_') {
+  return prefix + crypto.randomBytes(6).toString('hex');
 }
 
 export class TaskStore {
@@ -40,7 +77,7 @@ export class TaskStore {
     try {
       mtime = fs.statSync(this.file).mtimeMs;
       const raw = JSON.parse(fs.readFileSync(this.file, 'utf8'));
-      this.items = Array.isArray(raw) ? raw.filter((t) => t && t.id) : [];
+      this.items = (Array.isArray(raw) ? raw : []).filter((t) => t && t.id).map((t) => this.normalize(t));
     } catch {
       this.items = [];
     }
@@ -48,7 +85,16 @@ export class TaskStore {
     return this.items;
   }
 
-  /** Reload when someone else (the panel, an editor) touched the file. */
+  /** Bring an older record onto the current vocabulary. Idempotent. */
+  normalize(t) {
+    if (LEGACY_STATUS[t.status]) t = { ...t, status: LEGACY_STATUS[t.status] };
+    else if (!STATUSES.includes(t.status)) t = { ...t, status: 'submitted' };
+    if (Array.isArray(t.artifacts)) {
+      t.artifacts = t.artifacts.map((a) => ({ ...a, id: a.id || newId('art_'), verified: !!a.verified }));
+    }
+    return t;
+  }
+
   refresh() {
     try {
       if (fs.statSync(this.file).mtimeMs !== this.mtime) this.read();
@@ -63,10 +109,7 @@ export class TaskStore {
     this.log?.line(`tasks: saved ${this.items.length}`);
   }
 
-  all() {
-    this.refresh();
-    return this.items.slice();
-  }
+  all() { this.refresh(); return this.items.slice(); }
 
   list({ status, room, owner, limit = 200 } = {}) {
     this.refresh();
@@ -84,13 +127,7 @@ export class TaskStore {
     return this.items.find((t) => t.id === id) || null;
   }
 
-  /**
-   * Add a task. A wait makes it `awaiting` without being asked: the state
-   * follows the fact, so a caller cannot record a wait and leave the task
-   * looking idle.
-   */
-  create({ id, title, owner, requester, room, status, waitingOn, waitingBy, waitingFor, notes } = {}) {
-    // Read first: an edit made outside the hub must survive this write.
+  create({ id, title, owner, requester, room, status, waitingOn, waitingBy, waitingFor, accept, notes } = {}) {
     this.refresh();
     const text = str(title, 200);
     if (!text) throw new Error('task needs a title');
@@ -98,17 +135,25 @@ export class TaskStore {
     const task = {
       id: str(id, 64) || newId(),
       title: text,
-      status: STATUSES.includes(status) ? status : (waitingOn ? 'awaiting' : 'todo'),
+      status: normalizeStatus(status) || (waitingOn ? 'input-required' : 'submitted'),
       createdAt: now,
       updatedAt: now,
     };
     this.assign(task, { owner, requester, room, waitingOn, waitingBy, waitingFor, notes });
+    if (accept) task.accept = this.cleanAccept(accept);
     const i = this.items.findIndex((t) => t.id === task.id);
     if (i >= 0) this.items[i] = { ...this.items[i], ...task, createdAt: this.items[i].createdAt || now };
     else this.items.push(task);
     this.trim();
     this.save();
     return this.get(task.id);
+  }
+
+  cleanAccept(accept) {
+    if (!accept || typeof accept !== 'object') return undefined;
+    const cmd = str(accept.cmd, 500);
+    if (!cmd) return undefined;
+    return { cmd, by: str(accept.by, 64) || null, timeoutSec: Number(accept.timeoutSec) || 60 };
   }
 
   update(id, patch = {}) {
@@ -121,14 +166,18 @@ export class TaskStore {
       next.title = t;
     }
     if (patch.status != null) {
-      if (!STATUSES.includes(patch.status)) throw new Error('bad status: ' + patch.status);
-      next.status = patch.status;
+      const s = normalizeStatus(patch.status);
+      if (!s) throw new Error('bad status: ' + patch.status);
+      next.status = s;
     }
     this.assign(next, patch);
-    // A wait that was just set implies the task is waiting; clearing it puts
-    // the task back to doing rather than claiming it is finished.
-    if (patch.waitingOn && !patch.status) next.status = 'awaiting';
-    if (patch.waitingOn === null && !patch.status && next.status === 'awaiting') next.status = 'doing';
+    if (patch.accept !== undefined) next.accept = this.cleanAccept(patch.accept);
+    if (patch.artifacts !== undefined) next.artifacts = patch.artifacts;
+    if (patch.attempts !== undefined) next.attempts = patch.attempts;
+    // Setting a wait means waiting; clearing it means the wait ended but the
+    // work did not — only an accept can finish a task.
+    if (patch.waitingOn && !patch.status) next.status = 'input-required';
+    if (patch.waitingOn === null && !patch.status && next.status === 'input-required') next.status = 'working';
     next.updatedAt = Date.now();
     const i = this.items.findIndex((t) => t.id === id);
     this.items[i] = next;
@@ -136,7 +185,6 @@ export class TaskStore {
     return next;
   }
 
-  /** Copy the coordination fields when the patch carries them. */
   assign(target, patch) {
     for (const [key, max] of [
       ['owner', 64], ['requester', 64], ['room', 64],
@@ -156,44 +204,100 @@ export class TaskStore {
   }
 
   /**
-   * The wait a reply satisfies, if any.
+   * The party the task was waiting on has spoken.
    *
-   * Called after an agent speaks: when the speaker is exactly who the task was
-   * waiting on, the wait is over and the blocked party should hear about it
-   * without anyone typing an @.
+   * This is a notification, not a settlement. The function reports who should
+   * hear about it and leaves the state alone: speaking is not delivering.
    */
-  settleWait(taskId, speaker) {
+  progressFrom(taskId, speaker) {
     const task = this.get(taskId);
     if (!task || !task.waitingOn || task.waitingOn !== speaker) return null;
     const waiter = task.waitingBy;
     if (!waiter || waiter === speaker) return null;
-    const waitingFor = task.waitingFor || '';
-    const task2 = this.update(task.id, {
+    // A report can only ever un-block; it cannot complete.
+    const next = this.update(task.id, { waitingOn: null, waitingBy: null, waitingFor: null, status: 'working' });
+    return { task: next, waiter, waitingFor: task.waitingFor || '' };
+  }
+
+  /**
+   * The accept command ran. This is the only path to 'completed'.
+   *
+   * Same idea as a pull request that needs its checks green: what an agent says
+   * about its own work is not evidence, but an exit code is.
+   */
+  verify(taskId, { by, ok, exitCode, output } = {}) {
+    const task = this.get(taskId);
+    if (!task) return null;
+    if (!task.accept) throw new Error('task has no accept command');
+    const attempt = {
+      at: Date.now(),
+      by: str(by, 64) || null,
+      ok: !!ok,
+      exitCode: Number.isFinite(exitCode) ? exitCode : null,
+      output: str(output, 1000) || '',
+    };
+    const attempts = [...(task.attempts || []), attempt].slice(-MAX_ATTEMPTS);
+    const patch = {
+      attempts,
       waitingOn: null,
       waitingBy: null,
       waitingFor: null,
-      status: ACTIVE.has(task.status) ? 'doing' : task.status,
-    });
-    return { task: task2, waiter, waitingFor };
+      status: ok ? 'completed' : 'working',
+    };
+    if (ok) {
+      // The accepted artifact, if the task carried one, is now verified.
+      patch.artifacts = (task.artifacts || []).map((a) => ({ ...a, verified: true }));
+    }
+    const next = this.update(task.id, patch);
+    return { task: next, attempt };
   }
 
-  /** Keep the newest N; finished tasks are the first to go. */
+  /**
+   * Attach a deliverable to the task.
+   *
+   * A2A keeps artifacts as task outputs rather than as chat text, and that is
+   * the point: an artifact can be replaced or verified without rewriting the
+   * conversation, and "delivered" is a separate fact from "said".
+   */
+  addArtifact(taskId, { name, kind = 'file', uri, note, addedBy } = {}) {
+    const task = this.get(taskId);
+    if (!task) return null;
+    const label = str(name, 120);
+    const locator = str(uri, 500);
+    if (!label && !locator) throw new Error('artifact needs a name or a uri');
+    const artifact = {
+      id: newId('art_'),
+      name: label || locator,
+      kind: str(kind, 32) || 'file',
+      verified: false,
+      addedBy: str(addedBy, 64) || null,
+      at: Date.now(),
+    };
+    if (locator) artifact.uri = locator;
+    if (note) artifact.note = str(note, 200);
+    const artifacts = [...(task.artifacts || []), artifact].slice(-20);
+    return this.update(taskId, { artifacts });
+  }
+
   trim() {
     if (this.items.length <= MAX_TASKS) return;
     const excess = this.items.length - MAX_TASKS;
     const finished = this.items
-      .filter((t) => t.status === 'done' || t.status === 'cancelled')
+      .filter((t) => !ACTIVE.has(t.status))
       .sort((a, b) => (a.updatedAt || 0) - (b.updatedAt || 0));
     const drop = new Set(finished.slice(0, excess).map((t) => t.id));
     if (drop.size) this.items = this.items.filter((t) => !drop.has(t.id));
   }
 
-  /** One line for the panel list: status, owner, and who it is blocked on. */
+  /** One line for the panel list. */
   meta(task) {
+    const verified = (task.artifacts || []).filter((a) => a.verified).length;
+    const total = (task.artifacts || []).length;
     return [
-      task.status || 'todo',
+      task.status,
       task.owner ? '@' + task.owner : null,
       task.waitingOn ? '等 @' + task.waitingOn : null,
+      total ? `产物 ${verified}/${total} 已验证` : null,
     ].filter(Boolean).join(' · ');
   }
 }

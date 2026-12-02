@@ -69,12 +69,12 @@ test('tasks: upsert adds, updates and removes', async () => {
     await s.write('tasks', { upsert: { id: 't1', title: '迁 Hub', status: 'doing', owner: 'bob' } });
     let list = await s.items('tasks');
     assert.equal(list.length, 1);
-    assert.equal(list[0].meta, 'doing · @bob');
+    assert.equal(list[0].meta, 'working · @bob');
 
     await s.write('tasks', { upsert: { id: 't1', title: '迁 Hub', status: 'done', owner: 'bob' } });
     list = await s.items('tasks');
     assert.equal(list.length, 1, 'upsert did not duplicate');
-    assert.equal(list[0].meta, 'done · @bob');
+    assert.equal(list[0].meta, 'completed · @bob', 'an old status name still lands on the A2A vocabulary');
 
     await s.write('tasks', { upsert: { id: 't2', title: '补 README' } });
     assert.equal((await s.items('tasks')).length, 2);

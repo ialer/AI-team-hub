@@ -67,7 +67,7 @@ export function buildManifest(config) {
       dialogs: true,
       discussions: true,
       agentStream: true,
-      scheduler: true,
+      tasks: true,
       worktree: true,
     },
     endpoints: {
@@ -127,12 +127,11 @@ export function buildManifest(config) {
 
     // Features whose contract is not visible from an endpoint alone. A client
     // that only reads `endpoints` would never learn these exist.
-    scheduler: {
-      configuredIn: 'data/scheduler.json',
-      explained: 'docs/SCHEDULER.md',
-      cron: 'five fields: minute hour day-of-month month day-of-week',
-      callbacks: ['message', 'surface', 'webhook', 'chain'],
-      note: 'rules fire at most once per minute; a rule still running is skipped',
+    tasks: {
+      store: 'data/tasks.json',
+      states: 'submitted / working / input-required / completed / failed / canceled / rejected',
+      accepts: 'a task may carry an accept command; it completes only when that command succeeds',
+      explained: 'docs/TASKS.md',
     },
     worktree: {
       // The hub publishes a name; the connector resolves it on its own machine,

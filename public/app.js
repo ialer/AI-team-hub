@@ -409,24 +409,33 @@ function renderArtifacts(list) {
 /* ── coordination tasks ────────────────────────────────
    A message that belongs to a task says so, so a thread has a name and a
    state instead of being reconstructed from prose every time. */
-// The panel's original three (todo / doing / done) plus the two a conversation
-// needs: a task someone is waiting on, and one that cannot proceed.
+// A2A's task states, not an invention — a client that speaks A2A should not
+// have to learn a second vocabulary.
 const TASK_STATUS_LABEL = {
-  todo: '待办', doing: '进行中', awaiting: '等待中',
-  blocked: '受阻', done: '完成', cancelled: '已取消',
+  submitted: '已提交',
+  working: '进行中',
+  'input-required': '等待中',
+  completed: '完成',
+  failed: '失败',
+  canceled: '已取消',
+  rejected: '已拒绝',
 };
 
 function taskLabel(t, id) {
   if (!t) return id;
   const st = TASK_STATUS_LABEL[t.status] || t.status || '';
-  return t.title + (st ? ' · ' + st : '');
+  const arts = Array.isArray(t.artifacts) ? t.artifacts : [];
+  const unverified = arts.filter((a) => !a.verified).length;
+  // Delivered-but-unverified is the state that used to hide: say it out loud.
+  const artNote = unverified ? ` · ${unverified} 项待验证` : (arts.length ? ` · 产物已验证` : '');
+  return t.title + (st ? ' · ' + st : '') + artNote;
 }
 
 function renderTaskChip(taskId) {
   if (!taskId) return '';
   const t = state.tasks[taskId];
   return '<div class="task-line">'
-    + '<button type="button" class="task-chip ' + escapeHtml((t && t.status) || 'todo') + '"'
+    + '<button type="button" class="task-chip ' + escapeHtml((t && t.status) || 'submitted') + '"'
     + ' data-task="' + escapeHtml(taskId) + '"'
     + ' title="查看任务">📋 ' + escapeHtml(taskLabel(t, taskId)) + '</button>'
     + (t && t.waitingOn
@@ -442,7 +451,7 @@ function renderTaskChips() {
     const t = state.tasks[chip.dataset.task];
     if (!t) continue;
     chip.textContent = '📋 ' + taskLabel(t, t.id);
-    chip.className = 'task-chip ' + (t.status || 'todo');
+    chip.className = 'task-chip ' + (t.status || 'submitted');
     const wait = chip.parentElement.querySelector('.task-wait');
     if (wait) {
       if (t.waitingOn) wait.textContent = '等 ' + t.waitingOn + (t.waitingFor ? '：' + t.waitingFor : '');

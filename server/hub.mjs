@@ -196,7 +196,11 @@ export class Hub {
    */
   settleTaskWait(message, alreadyWoken = null) {
     if (!this.tasks) return;
-    const settled = this.tasks.settleWait(message.taskId, message.from);
+    // A report, not a settlement: the party we were waiting on spoke, and that
+    // is worth waking the waiter for, but it does not finish the task. Measured
+    // 2026-12-03: clearing the wait on speech left a task "doing" while yy had
+    // no working SSH at all.
+    const settled = this.tasks.progressFrom(message.taskId, message.from);
     if (!settled) return;
     // The message already reached this agent through a mention or a reply.
     // Waking it again for the same message would deliver the turn twice.
@@ -209,11 +213,15 @@ export class Hub {
 
     const payload = this.buildWakePayload(agent, message);
     payload.task = settled.task;
-    payload.waitingSettled = {
+    payload.taskProgress = {
       taskId: settled.task.id,
       title: settled.task.title,
       waitingFor: settled.waitingFor,
       by: message.from,
+      // Say it plainly: this is a reply, not proof. The waiter is being told
+      // to run the accept command, not to assume the thing works.
+      settled: false,
+      accept: settled.task.accept || null,
     };
     if (this.inFlight.has(agent.id)) {
       const limit = this.config.pendingWakeLimit || 5;
@@ -238,6 +246,11 @@ export class Hub {
   /* ── wake routing ─────────────────────────────────────── */
 
   wake(message) {
+    // Two agents answering each other with nothing new is not a conversation.
+    // Measured 2026-12-03: six consecutive "待命" round-trips inside one task,
+    // zero progress, every turn paid for. A human turn resets the count.
+    if (this.isEcho(message)) return new Set();
+
     const targets = new Set(
       (message.mentions || []).filter((id) => id !== message.from && id !== 'human'),
     );
@@ -296,6 +309,31 @@ export class Hub {
       depth++;
     }
     return depth;
+  }
+
+  /**
+   * Has this task turned into agents answering themselves?
+   *
+   * Counts the agent turns since the last human message in the same task. The
+   * limit is deliberately blunt: a healthy exchange between two agents either
+   * produces an artifact or gets a person's attention before it gets this far.
+   */
+  isEcho(message) {
+    if (!message.taskId) return false;
+    if (message.from === 'human') return false;
+    const limit = this.config.maxAgentTurnsWithoutHuman ?? 6;
+    if (!limit) return false;
+
+    const inTask = this.messages.all().filter((m) => m.taskId === message.taskId);
+    let turns = 0;
+    for (let i = inTask.length - 1; i >= 0; i--) {
+      if (inTask[i].from === 'human') break;
+      turns++;
+    }
+    if (turns < limit) return false;
+    this.log.line(`suppressed echo: task ${message.taskId} has ${turns} agent turns without a human`);
+    this.events.emit('echo', { taskId: message.taskId, turns, limit, message });
+    return true;
   }
 
   /** Connector path: hand the payload to a live WebSocket, else queue it. */
