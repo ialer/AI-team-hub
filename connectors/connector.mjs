@@ -435,8 +435,8 @@ async function main() {
 
     if (!lines.length) return '';
     trimImageCache(dir);
-    return `【附图 ${images.length} 张】\n${lines.join('\n')}
-（要看图就读「本地」那个文件；本地缺失时用「原址」自行下载）\n\n`;
+    return `【附图 ${images.length} 张 — 回答前先看图】\n${lines.join('\n')}
+（用图片读取工具打开「本地」那个文件；本地缺失时用「原址」下载。不要凭文件名或尺寸猜内容）\n\n`;
   }
 
   /* ── one wake → one reply ───────────────────────────── */
