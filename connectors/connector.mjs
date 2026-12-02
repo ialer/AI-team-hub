@@ -390,8 +390,25 @@ async function main() {
     } catch { /* a full cache is not a reason to fail a turn */ }
   }
 
+  /**
+   * Can the agent read a path on this machine?
+   *
+   * A `docker exec` driver runs the agent inside a container: the cache lives on
+   * the host and that path does not exist on the agent's side. An
+   * `openai-compat` driver talks HTTP and may be on another machine entirely.
+   * Only a driver that spawns a process here shares this filesystem — for the
+   * others a local path is not a shortcut, it is a guaranteed miss.
+   */
+  function agentSharesFilesystem() {
+    const cmd = [driverConfig.command, ...(driverConfig.args || [])].join(' ');
+    if (/docker\s+exec/.test(cmd)) return false;
+    if (driverId === 'openai-compat') return false;
+    return true;
+  }
+
   async function imageBlock(images) {
     if (!Array.isArray(images) || !images.length) return '';
+    const shared = agentSharesFilesystem();
     const dir = path.join(os.homedir(), '.ath', 'images');
     const lines = [];
 
@@ -405,28 +422,30 @@ async function main() {
       const alt = img.alt ? ' "' + String(img.alt).slice(0, 80) + '"' : '';
       lines.push('图' + (i + 1) + dims + (img.mime ? ' ' + img.mime : '') + alt);
 
-      // Content-addressed names never collide, so a cached copy is always the
-      // same bytes as the one the hub holds.
+      // Only pay for a download when the agent can open the result. Content
+      // addressing means a cached copy is always the same bytes as the hub's.
       let local = '';
-      try {
-        const name = String(img.key || raw.split('/').pop() || '').replace(/^.*\//, '');
-        if (name) {
-          local = path.join(dir, name);
-          if (!fs.existsSync(local)) {
-            fs.mkdirSync(dir, { recursive: true });
-            const res = await fetch(abs, { signal: AbortSignal.timeout(10_000) });
-            if (res.ok) {
-              const buf = Buffer.from(await res.arrayBuffer());
-              fs.writeFileSync(local + '.part', buf);
-              fs.renameSync(local + '.part', local);
-            } else {
-              local = '';
+      if (shared) {
+        try {
+          const name = String(img.key || raw.split('/').pop() || '').replace(/^.*\//, '');
+          if (name) {
+            local = path.join(dir, name);
+            if (!fs.existsSync(local)) {
+              fs.mkdirSync(dir, { recursive: true });
+              const res = await fetch(abs, { signal: AbortSignal.timeout(10_000) });
+              if (res.ok) {
+                const buf = Buffer.from(await res.arrayBuffer());
+                fs.writeFileSync(local + '.part', buf);
+                fs.renameSync(local + '.part', local);
+              } else {
+                local = '';
+              }
             }
           }
+        } catch {
+          // A download that fails costs the local path, not the turn.
+          local = '';
         }
-      } catch {
-        // A download that fails costs the local path, not the turn.
-        local = '';
       }
 
       if (local) lines.push('  本地 ' + local);
@@ -434,9 +453,11 @@ async function main() {
     }
 
     if (!lines.length) return '';
-    trimImageCache(dir);
-    return `【附图 ${images.length} 张 — 回答前先看图】\n${lines.join('\n')}
-（用图片读取工具打开「本地」那个文件；本地缺失时用「原址」下载。不要凭文件名或尺寸猜内容）\n\n`;
+    if (shared) trimImageCache(dir);
+    const how = shared
+      ? '（用图片读取工具打开「本地」那个文件；本地缺失时用「原址」下载。不要凭文件名或尺寸猜内容）'
+      : '（你在容器或远程机器里，本地路径对你不可见——直接下载「原址」再看。不要凭文件名或尺寸猜内容）';
+    return `【附图 ${images.length} 张 — 回答前先看图】\n${lines.join('\n')}\n${how}\n\n`;
   }
 
   /* ── one wake → one reply ───────────────────────────── */
