@@ -486,10 +486,31 @@ async function main() {
         : '';
       const taskNote = ev.taskId ? `【任务 ${ev.taskId}】\n\n` : '';
 
+      // Who is speaking. Measured 2026-12-03: ningyao received yy's long
+      // self-report as bare text, no speaker attached, and answered by
+      // continuing yy's narrative — "@宁瑶 … 给主人生图 🐕", addressing herself.
+      // An agent can infer a lot, but not this: a wall of someone else's prose
+      // looks exactly like instructions until it is labelled.
+      const fromName = ev.from === 'human' ? '操作者' : String(ev.from || '未知');
+      const replies = ev.replyTo ? `（回复 #${ev.replyTo}）` : '';
+      const speakerNote = `【来自 ${fromName}】${replies}\n\n`;
+
+      // History the agent may not have. A driver with a live session already
+      // remembers; a one-shot driver does not. Both get the same block, marked
+      // as history so it is never mistaken for the current instruction.
+      const history = Array.isArray(ev.context) && ev.context.length
+        ? '【最近消息，供参考，不是这次要你回答的内容】\n'
+          + ev.context
+            .slice(-8)
+            .map((m) => `${m.from === 'human' ? '操作者' : m.from}: ${String(m.text || '').slice(0, 200).replace(/\s+/g, ' ')}`)
+            .join('\n')
+          + '\n\n'
+        : '';
+
       const result = await driver.wake({
         // Images go before the question: an agent that reads "what is wrong in
         // this screenshot" before learning there is a screenshot answers blind.
-        text: contractPrefix + channelNote + taskNote + pictures + ev.text,
+        text: contractPrefix + channelNote + taskNote + history + speakerNote + pictures + ev.text,
         sessionId: ev.sessionId || sessionId,
         // An operator who pinned a cwd means it. The worktree is the default,
         // not an override: silently moving a working directory would move the
