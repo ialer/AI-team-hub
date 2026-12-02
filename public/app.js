@@ -867,6 +867,9 @@ async function loadHistory() {
       el.list.appendChild(messageEl(m));
       if (m.id > state.lastId) store.set({ lastId: m.id });
     }
+    // History is drawn in one pass, outside appendMessage — the chips need the
+    // same collapse applied or every bubble in a task labels itself.
+    dedupeTaskChips();
   }
   requestAnimationFrame(() => { el.scroller.scrollTop = el.scroller.scrollHeight; });
 }
