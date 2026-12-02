@@ -1,0 +1,74 @@
+import { sendJson, readBody } from '../http.mjs';
+
+/**
+ * Tasks: create, inspect, and move state.
+ *
+ * Reads are open like the rest of the human API. Writes record who moved the
+ * task so the log explains a state change without replaying the conversation.
+ */
+export function createTaskRoutes(ctx) {
+  const { tasks, sse, log } = ctx;
+  if (!tasks) return async () => false;
+
+  const view = (t) => t && { ...t };
+
+  return async function taskRoutes(req, res, url, p) {
+    if (p === '/api/tasks' && req.method === 'GET') {
+      const list = tasks.list({
+        status: url.searchParams.get('status') || undefined,
+        room: url.searchParams.get('room') || undefined,
+        owner: url.searchParams.get('owner') || undefined,
+        limit: Number(url.searchParams.get('limit')) || undefined,
+      });
+      sendJson(res, 200, { tasks: list.map(view) });
+      return true;
+    }
+
+    if (p === '/api/tasks' && req.method === 'POST') {
+      let body;
+      try {
+        body = await readBody(req);
+        const task = tasks.create(body || {});
+        sse.broadcast('task', task);
+        log.line(`task created ${task.id} "${task.title}" owner=${task.owner || '—'}`);
+        sendJson(res, 201, { task: view(task) });
+      } catch (e) {
+        sendJson(res, 400, { error: e.message });
+      }
+      return true;
+    }
+
+    const m = p.match(/^\/api\/tasks\/([A-Za-z0-9_-]+)$/);
+    if (!m) return false;
+    const id = m[1];
+
+    if (req.method === 'GET') {
+      const task = tasks.get(id);
+      if (!task) { sendJson(res, 404, { error: 'no such task' }); return true; }
+      sendJson(res, 200, { task: view(task) });
+      return true;
+    }
+
+    if (req.method === 'PATCH') {
+      try {
+        const patch = (await readBody(req)) || {};
+        const before = tasks.get(id);
+        if (!before) { sendJson(res, 404, { error: 'no such task' }); return true; }
+        const task = tasks.update(id, patch);
+        sse.broadcast('task', task);
+        if (before.status !== task.status) {
+          log.line(`task ${id}: ${before.status} → ${task.status}`);
+        }
+        if (task.waitingOn) {
+          log.line(`task ${id}: waiting on ${task.waitingOn} for ${task.waitingFor || '—'}`);
+        }
+        sendJson(res, 200, { task: view(task) });
+      } catch (e) {
+        sendJson(res, 400, { error: e.message });
+      }
+      return true;
+    }
+
+    return false;
+  };
+}

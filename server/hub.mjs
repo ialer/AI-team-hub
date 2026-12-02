@@ -13,8 +13,34 @@ import { parseSegments, isMultiAddress } from './addressing.mjs';
 import { getAdapter } from './adapters/index.mjs';
 import { EventEmitter } from 'node:events';
 
+/**
+ * Deliverables attached to a message.
+ *
+ * Kept deliberately flat: a name to show, a kind to render, and one locator.
+ * Anything richer (mime, size, checksum) belongs to the file store, not to the
+ * chat record — the message only has to say "here is the thing, here is where
+ * it lives".
+ */
+const ARTIFACT_KINDS = new Set(['file', 'key', 'link', 'note', 'credential']);
+
+export function normalizeArtifacts(list) {
+  if (!Array.isArray(list)) return [];
+  return list
+    .slice(0, 10)
+    .map((a) => {
+      if (!a || typeof a !== 'object') return null;
+      const name = String(a.name || '').trim().slice(0, 120);
+      const uri = String(a.uri || '').trim().slice(0, 500);
+      if (!name && !uri) return null;
+      const kind = ARTIFACT_KINDS.has(a.kind) ? a.kind : 'file';
+      const note = a.note ? String(a.note).slice(0, 200) : undefined;
+      return { name: name || uri, kind, ...(uri ? { uri } : {}), ...(note ? { note } : {}) };
+    })
+    .filter(Boolean);
+}
+
 export class Hub {
-  constructor({ config, log, messages, registry, sse, wakeQueue, dialogs, contract = null }) {
+  constructor({ config, log, messages, registry, sse, wakeQueue, dialogs, contract = null, tasks = null }) {
     this.config = config;
     this.log = log;
     this.messages = messages;
@@ -23,6 +49,9 @@ export class Hub {
     this.wakeQueue = wakeQueue;
     this.dialogs = dialogs;
     this.contract = contract;
+    // Optional: a hub without a task store still works, it just cannot settle
+    // waits. Tests build one; the server always passes one.
+    this.tasks = tasks;
 
     this.resolveMentions = createMentionResolver(config.agents);
     this.inFlight = new Map(); // agentId -> { msgId, startedAt, timer }
@@ -64,7 +93,7 @@ export class Hub {
    * Append a message, broadcast it, and wake whoever was mentioned.
    * @returns the stored message
    */
-  say({ room, from, text, refs = [], images = [], kind = 'chat', dialog = null, origin = 'user', taskId = null, threadId = null, replyTo = null }) {
+  say({ room, from, text, refs = [], images = [], artifacts = [], kind = 'chat', dialog = null, origin = 'user', taskId = null, threadId = null, replyTo = null }) {
     const body = String(text || '').trim();
     if (!body && !dialog) throw new Error('empty message');
 
@@ -78,6 +107,10 @@ export class Hub {
       mentions,
       refs,
       ...(images && images.length ? { images: images.slice(0, 8) } : {}),
+      // Deliverables — a key, a path, a URL — belong on the message that hands
+      // them over. Pasting them into prose and copying them to a file store is
+      // how the T4 key ended up in three places and none of them authoritative.
+      ...(artifacts && artifacts.length ? { artifacts: normalizeArtifacts(artifacts) } : {}),
       kind,
       origin,
       ...(dialog ? { dialog } : {}),
@@ -114,7 +147,7 @@ export class Hub {
   }
 
   /** An agent posts a reply (connector path). */
-  reply({ agentId, msgId, text, sessionId, sessionTokens }) {
+  reply({ agentId, msgId, text, sessionId, sessionTokens, artifacts = [] }) {
     if (!this.registry.get(agentId)) throw new Error(`unknown agent ${agentId}`);
     if (sessionId || sessionTokens) this.registry.markSeen(agentId, { online: true, sessionId, sessionTokens });
 
@@ -131,6 +164,10 @@ export class Hub {
       text: String(text || ''),
       mentions: this.resolveMentions(text),
       replyTo: msgId || null,
+      // A reply belongs to whatever task the message it answers belonged to.
+      // Without this the thread splits in two the moment anyone answers.
+      ...(source && source.taskId ? { taskId: source.taskId } : {}),
+      ...(artifacts && artifacts.length ? { artifacts: normalizeArtifacts(artifacts) } : {}),
       kind: 'chat',
       origin: 'agent',
     });
@@ -140,8 +177,56 @@ export class Hub {
     this.events.emit('turn', { agentId, message, room });
 
     // A reply can itself mention someone — let it start the next turn.
-    this.wake(message);
+    const woken = this.wake(message);
+
+    // A reply can also end a wait. If this agent is exactly who the task was
+    // blocked on, the party waiting for it should hear that without anyone
+    // typing an @ — that manual chase is what the task record exists to remove.
+    if (message.taskId) this.settleTaskWait(message, woken);
+
     return message;
+  }
+
+  /**
+   * Wake whoever was blocked on this task, now that the blocker has spoken.
+   *
+   * The payload carries why it was delivered: an agent woken by a task wait
+   * needs to know that, otherwise it looks like an unprompted message from a
+   * colleague and gets answered as one.
+   */
+  settleTaskWait(message, alreadyWoken = null) {
+    if (!this.tasks) return;
+    const settled = this.tasks.settleWait(message.taskId, message.from);
+    if (!settled) return;
+    // The message already reached this agent through a mention or a reply.
+    // Waking it again for the same message would deliver the turn twice.
+    if (alreadyWoken && alreadyWoken.has(settled.waiter)) {
+      this.log.line(`task ${settled.task.id}: ${settled.waiter} already woken by this message`);
+      return;
+    }
+    const agent = this.registry.get(settled.waiter);
+    if (!agent || !agent.enabled) return;
+
+    const payload = this.buildWakePayload(agent, message);
+    payload.task = settled.task;
+    payload.waitingSettled = {
+      taskId: settled.task.id,
+      title: settled.task.title,
+      waitingFor: settled.waitingFor,
+      by: message.from,
+    };
+    if (this.inFlight.has(agent.id)) {
+      const limit = this.config.pendingWakeLimit || 5;
+      const q = this.pending.get(agent.id) || [];
+      if (q.length < limit) {
+        q.push(payload);
+        this.pending.set(agent.id, q);
+        this.log.line(`queued ${agent.id}: task wait settled while busy`);
+      }
+    } else {
+      this.deliverWake(agent.id, payload, message.id);
+    }
+    this.log.line(`task ${settled.task.id}: ${message.from} answered, woke ${settled.waiter}`);
   }
 
   /** Last room an agent spoke in; falls back to the default room. */
@@ -182,6 +267,9 @@ export class Hub {
       if (agent.mode === 'push') this.wakeViaAdapter(agent, message);
       else this.wakeViaQueue(agent, message);
     }
+    // Callers need to know who this message already reached: a task wait must
+    // not wake the same agent a second time for the same message.
+    return targets;
   }
 
   /**
@@ -328,7 +416,7 @@ export class Hub {
    * a single-mention message is delivered exactly as before.
    */
   buildWakePayload(agent, message) {
-    const context = this.messages.tail(message.room, this.config.contextWindow);
+    const context = this.contextFor(message);
     const mentions = message.mentions || [];
     const segments = isMultiAddress(mentions)
       ? parseSegments(message.text, mentions, this.registry.list())
@@ -349,10 +437,20 @@ export class Hub {
       // asked "what is wrong in this screenshot" receives a question and no
       // screenshot — the one case where text alone cannot carry the request.
       images: message.images || [],
+      artifacts: message.artifacts || [],
+      // Which task this turn belongs to. The field was stored on messages and
+      // queryable by taskId, but never reached the agent, so every wake looked
+      // like an isolated remark.
+      taskId: message.taskId || undefined,
+      // Tells the agent where it is. Measured: yy announced "ATH unreachable"
+      // inside ATH because it probed for a local client instead of reading the
+      // channel it was speaking on.
+      channel: 'ath',
       sessionId: this.registry.sessionFor(agent.id),
       context: context.map((m) => ({
         id: m.id,
         from: m.from,
+        taskId: m.taskId || undefined,
         text: m.text,
         ts: m.ts,
         // Older turns keep only a count: the URLs would bloat every wake, and an
@@ -362,6 +460,28 @@ export class Hub {
     };
   }
 
+  /**
+   * What the agent sees around the message it was woken for.
+   *
+   * A task thread is its own context. When a message belongs to a task, the
+   * agent gets that task's messages instead of whatever was said in the room
+   * last — a room window let one agent's long narrative become another agent's
+   * apparent task list. Measured on 2026-12-02: ningyao answered by repeating
+   * yy's plan to "ask ningyao", because yy's paragraph filled the window.
+   */
+  contextFor(message) {
+    if (message.taskId) {
+      const inTask = this.messages
+        .all()
+        .filter((m) => m.taskId === message.taskId && m.id !== message.id);
+      if (inTask.length) return inTask.slice(-this.config.contextWindow);
+    }
+    // The message being answered is already in `text`; repeating it in the
+    // context made agents quote themselves back.
+    return this.messages
+      .tail(message.room, this.config.contextWindow)
+      .filter((m) => m.id !== message.id);
+  }
   /* ── in-flight bookkeeping ────────────────────────────── */
 
   markInFlight(agentId, msgId, phase) {

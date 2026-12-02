@@ -477,10 +477,19 @@ async function main() {
 
       const pictures = await imageBlock(ev.images);
 
+      // Where this turn is happening. Measured 2026-12-02: yy announced
+      // "ATH still unreachable" while answering inside ATH — it probed for a
+      // local ~/.ath client instead of reading the channel it was speaking on,
+      // then fell back to file delivery for a conversation that was live.
+      const channelNote = ev.channel === 'ath'
+        ? '【你在 ATH 中】这条消息来自 AI-team-hub，直接回复即可。不需要本地 ath 客户端，也不要因为找不到 ~/.ath 就判断 ATH 不可用——你能收到这条消息，本身就是 ATH 通着的证据。\n\n'
+        : '';
+      const taskNote = ev.taskId ? `【任务 ${ev.taskId}】\n\n` : '';
+
       const result = await driver.wake({
         // Images go before the question: an agent that reads "what is wrong in
         // this screenshot" before learning there is a screenshot answers blind.
-        text: contractPrefix + pictures + ev.text,
+        text: contractPrefix + channelNote + taskNote + pictures + ev.text,
         sessionId: ev.sessionId || sessionId,
         // An operator who pinned a cwd means it. The worktree is the default,
         // not an override: silently moving a working directory would move the

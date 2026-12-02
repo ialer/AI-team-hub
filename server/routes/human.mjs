@@ -117,6 +117,7 @@ export function createHumanRoutes(ctx) {
         text: body.text,
         refs: Array.isArray(body.refs) ? body.refs : [],
         images: Array.isArray(body.images) ? body.images : [],
+        artifacts: Array.isArray(body.artifacts) ? body.artifacts : [],
         dialog: body.dialog || null,
         taskId: body.taskId || null,
         threadId: body.threadId || null,

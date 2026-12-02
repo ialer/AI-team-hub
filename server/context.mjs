@@ -13,6 +13,7 @@ import { createStorage } from './storage.mjs';
 import { DiscussionManager } from './discussions.mjs';
 import { InviteStore } from './invites.mjs';
 import { TokenStore } from './token-store.mjs';
+import { TaskStore } from './tasks.mjs';
 import { createLogger } from './http.mjs';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
@@ -48,7 +49,16 @@ export function createContext() {
     tokenStore.ensure(agent.id);
   }
   const contract = createContract({ contractFile: config.contractFile, dataDir: config.dataDir, log });
-  const hub = new Hub({ config, log, messages, registry, sse, wakeQueue, dialogs, contract });
+  // Coordination tasks are the state a conversation cannot hold: who asked,
+  // who owns it, and what it is waiting for. Without them a five-day request
+  // was re-derived from chat history by every agent that touched it.
+  //
+  // Separate file from the panel's tasks.json on purpose: that one is an array
+  // the operator edits by hand, this one is a keyed store the hub writes. Same
+  // word, different shape — sharing a file would make each read the other's
+  // format as empty.
+  const tasks = new TaskStore(new JsonStore(config.dataDir, 'coordination.json'));
+  const hub = new Hub({ config, log, messages, registry, sse, wakeQueue, dialogs, contract, tasks });
   const surfaces = createSurfaces({ dataDir: config.dataDir, log });
   const storage = createStorage({ dataDir: config.dataDir, storage: config.storage, log });
 
@@ -140,7 +150,7 @@ export function createContext() {
 
   return {
     config, log, messages, sessions, dialogs, registry, sse, wakeQueue,
-    hub, surfaces, storage, invites, discussions, contract, persistJoined, persistOverrides, tokenStore,
+    hub, surfaces, storage, invites, discussions, contract, tasks, persistJoined, persistOverrides, tokenStore,
     removeAgent, restoreAgent, deletedIds: () => [...tombstoned],
   };
 }

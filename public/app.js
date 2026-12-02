@@ -27,6 +27,9 @@ const store = createStore({
   panelOpen: localStorage.getItem('hub.panel') === '1',
   surface: 'docs',
   replyTo: null,
+  // taskId -> task. Loaded once and kept current by the 'task' stream event, so
+  // a message can show which task it belongs to without a request per message.
+  tasks: {},
 });
 const state = store.data; // reads stay plain; writes go through store.set()
 
@@ -260,7 +263,9 @@ function messageEl(m) {
         ${m.question == null ? '' : `<span class="role q-tag">Q${Number(m.question) + 1}</span>`}
         <time class="time" datetime="${new Date(m.ts).toISOString()}">${timeOf(m.ts)}</time>
       </div>
+      ${renderTaskChip(m.taskId)}
       <div class="bubble">${quoted}${renderMarkdown(m.text)}</div>
+      ${renderArtifacts(m.artifacts)}
       ${renderImages(m.images)}
       ${m.refs && m.refs.length ? `<div class="refs">${m.refs.map(refChip).join('')}</div>` : ''}
       <div class="msg-acts" role="group" aria-label="消息操作">
@@ -311,14 +316,11 @@ function replyQuote(replyToId) {
     + '</div>';
 }
 
-async function copyMessage(m) {
-  const text = String(m.text || '');
+async function copyText(text) {
   try {
     await navigator.clipboard.writeText(text);
     toast('已复制');
   } catch {
-    // Clipboard API needs a secure context; fall back to a temporary textarea
-    // so the button still works over plain http on the overlay network.
     const ta = document.createElement('textarea');
     ta.value = text;
     ta.style.position = 'fixed';
@@ -329,6 +331,10 @@ async function copyMessage(m) {
     catch { toast('复制失败，请手动选择'); }
     ta.remove();
   }
+}
+
+async function copyMessage(m) {
+  return copyText(String(m.text || ''));
 }
 
 /**
@@ -367,6 +373,100 @@ function renderReplyBar() {
     + '<button type="button" class="rb-x" aria-label="取消回复">×</button>'
     + '</div>';
   slot.querySelector('.rb-x').onclick = () => { store.set({ replyTo: null }); renderReplyBar(); };
+}
+
+/**
+ * Deliverables attached to a message.
+ *
+ * A key or a path is a thing, not a sentence. Rendering it as a chip keeps the
+ * prose readable and gives the reader one place to copy from — pasting keys
+ * into paragraphs is how the same key ends up in three places.
+ */
+function renderArtifacts(list) {
+  if (!Array.isArray(list) || !list.length) return '';
+  const icon = { file: '📄', key: '🔑', link: '🔗', note: '📝', credential: '🔐' };
+  const chips = list.map((a) => {
+    const kind = a.kind || 'file';
+    const name = escapeHtml(a.name || a.uri || '');
+    const note = a.note ? ' <span class="art-note">' + escapeHtml(a.note) + '</span>' : '';
+    // Fall back to the name when no uri was given: an agent that writes
+    // {name: "https://…"} means the link, and a chip you cannot click is worse
+    // than one you can.
+    const uri = String(a.uri || '');
+    const locator = uri || String(a.name || '');
+    // Only schemes a browser can open become links; viking:// and plain paths
+    // stay as copyable text, and javascript: never becomes a href at all.
+    if (/^https?:\/\//i.test(locator) || locator.startsWith('/api/')) {
+      return '<a class="artifact" href="' + escapeHtml(locator) + '" target="_blank" rel="noopener noreferrer">'
+        + '<span class="art-icon">' + (icon[kind] || '📄') + '</span>' + name + note + '</a>';
+    }
+    return '<button type="button" class="artifact" data-copy="' + escapeHtml(uri || a.name || '') + '">'
+      + '<span class="art-icon">' + (icon[kind] || '📄') + '</span>' + name + note + '</button>';
+  }).join('');
+  return '<div class="msg-artifacts">' + chips + '</div>';
+}
+
+/* ── coordination tasks ────────────────────────────────
+   A message that belongs to a task says so, so a thread has a name and a
+   state instead of being reconstructed from prose every time. */
+const TASK_STATUS_LABEL = {
+  open: '进行中', awaiting: '等待中', blocked: '受阻', done: '完成', cancelled: '已取消',
+};
+
+function taskLabel(t, id) {
+  if (!t) return id;
+  const st = TASK_STATUS_LABEL[t.status] || t.status || '';
+  return t.title + (st ? ' · ' + st : '');
+}
+
+function renderTaskChip(taskId) {
+  if (!taskId) return '';
+  const t = state.tasks[taskId];
+  return '<div class="task-line">'
+    + '<button type="button" class="task-chip ' + escapeHtml((t && t.status) || 'open') + '"'
+    + ' data-task="' + escapeHtml(taskId) + '"'
+    + ' title="查看任务">📋 ' + escapeHtml(taskLabel(t, taskId)) + '</button>'
+    + (t && t.waitingOn
+      ? '<span class="task-wait">等 ' + escapeHtml(t.waitingOn) + (t.waitingFor ? '：' + escapeHtml(t.waitingFor) : '') + '</span>'
+      : '')
+    + '</div>';
+}
+
+/** Refresh the chips already on screen after a task event. */
+function renderTaskChips() {
+  for (const chip of document.querySelectorAll('.task-chip[data-task]')) {
+    const t = state.tasks[chip.dataset.task];
+    if (!t) continue;
+    chip.textContent = '📋 ' + taskLabel(t, t.id);
+    chip.className = 'task-chip ' + (t.status || 'open');
+    const wait = chip.parentElement.querySelector('.task-wait');
+    if (wait) {
+      if (t.waitingOn) wait.textContent = '等 ' + t.waitingOn + (t.waitingFor ? '：' + t.waitingFor : '');
+      else wait.remove();
+    }
+  }
+}
+
+async function loadTasks() {
+  try {
+    const r = await fetch('/api/tasks?limit=200');
+    if (!r.ok) return;
+    const j = await r.json();
+    const map = {};
+    for (const t of j.tasks || []) map[t.id] = t;
+    store.set({ tasks: map });
+    renderTaskChips();
+  } catch { /* tasks are additive; a failed load must not break the thread */ }
+}
+
+function showTask(id) {
+  const t = state.tasks[id];
+  if (!t) { toast('任务 ' + id + ' 未加载'); return; }
+  const parts = [t.title, TASK_STATUS_LABEL[t.status] || t.status];
+  if (t.owner) parts.push('负责 ' + t.owner);
+  if (t.requester) parts.push('请求 ' + t.requester);
+  if (t.waitingOn) parts.push('等 ' + t.waitingOn + (t.waitingFor ? '：' + t.waitingFor : ''));
+  toast(parts.join(' · '));
 }
 
 const refChip = (r) => `<span class="ref">📎 ${escapeHtml(r.title || r.id || '')}</span>`;
@@ -409,6 +509,15 @@ function ensureZoomDialog() {
 }
 
 document.addEventListener('click', (e) => {
+  const chip = e.target.closest('.task-chip[data-task]');
+  if (chip) { showTask(chip.dataset.task); return; }
+  // An artifact without a browser-openable URI is still a thing to copy —
+  // a viking:// path or a bare filename. Copying beats selecting by hand.
+  const art = e.target.closest('.artifact[data-copy]');
+  if (art) {
+    copyText(art.dataset.copy);
+    return;
+  }
   const cell = e.target.closest('.img-cell');
   if (!cell) return;
   const dlg = ensureZoomDialog();
@@ -785,6 +894,14 @@ function connectStream() {
     const d = JSON.parse(e.data);
     // Only surface it when the operator is looking at that discussion.
     if (d && d.room === state.room) renderDiscussionBar(d);
+  });
+
+  es.addEventListener('task', (e) => {
+    const t = JSON.parse(e.data);
+    if (!t || !t.id) return;
+    const next = { ...state.tasks, [t.id]: t };
+    store.set({ tasks: next });
+    renderTaskChips();
   });
 
   es.addEventListener('presence', (e) => {
@@ -1473,6 +1590,9 @@ store.subscribe((_s, keys) => {
 /* ── boot ── */
 (async () => {
   await loadState();
+  // Tasks before history: a message renders its task chip on first paint, so
+  // the titles have to be known before the thread is drawn.
+  await loadTasks();
   await loadHistory();
   connectStream();
   // Initial render from localStorage: paint without pushing a history entry.

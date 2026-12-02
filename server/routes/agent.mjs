@@ -39,6 +39,9 @@ export function createAgentRoutes(ctx) {
         text: body.text,
         sessionId: body.sessionId,
         sessionTokens: body.sessionTokens,
+        // An agent handing over a key, a path or a URL attaches it here instead
+        // of pasting it into prose.
+        artifacts: Array.isArray(body.artifacts) ? body.artifacts : [],
       });
       if (body.sessionId) sessions.set(agent.id, body.sessionId);
       // Reply goes out first; the note is a side effect that must not delay it.

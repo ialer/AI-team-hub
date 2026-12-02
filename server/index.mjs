@@ -17,6 +17,7 @@ import { createAdminRoutes } from './routes/admin.mjs';
 import { createDiscussionRoutes } from './routes/discussions.mjs';
 import { createWorkspaceRoutes } from './routes/workspace.mjs';
 import { createWorktreeRoutes } from './routes/worktree.mjs';
+import { createTaskRoutes } from './routes/tasks.mjs';
 import { attachRealtime } from './realtime.mjs';
 
 const ctx = createContext();
@@ -36,6 +37,7 @@ const routes = [
   createDiscussionRoutes(ctx),
   createWorkspaceRoutes(ctx),
   createWorktreeRoutes(ctx),
+  createTaskRoutes(ctx),
 ];
 
 const server = http.createServer(async (req, res) => {
