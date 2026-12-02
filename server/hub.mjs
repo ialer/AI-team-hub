@@ -236,6 +236,9 @@ export class Hub {
       const result = await adapter.wake({
         text: contractPrefix + message.text,
         sessionId,
+        // Same field the connector path carries. A driver that only speaks text
+        // ignores it; one that can take image parts uses it.
+        images: message.images || [],
         config: agent.adapterConfig || {},
       });
       if (result.sessionId) this.registry.markSeen(agent.id, { online: true, sessionId: result.sessionId });
@@ -294,12 +297,19 @@ export class Hub {
       fullText: mine ? message.text : undefined,
       replyTo: message.replyTo || undefined,
       refs: message.refs || [],
+      // The images on the message being answered. Without these an agent that is
+      // asked "what is wrong in this screenshot" receives a question and no
+      // screenshot — the one case where text alone cannot carry the request.
+      images: message.images || [],
       sessionId: this.registry.sessionFor(agent.id),
       context: context.map((m) => ({
         id: m.id,
         from: m.from,
         text: m.text,
         ts: m.ts,
+        // Older turns keep only a count: the URLs would bloat every wake, and an
+        // agent that needs one can still read it back from /api/messages.
+        ...(m.images && m.images.length ? { imageCount: m.images.length } : {}),
       })),
     };
   }

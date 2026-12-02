@@ -356,6 +356,89 @@ async function main() {
 
   log('connector stopped');
 
+  /* ── images on a wake ───────────────────────────────── */
+
+  /**
+   * Turn the images on a wake into something an agent can actually look at.
+   *
+   * Every CLI driver here takes text only, so the picture has to arrive as a
+   * description plus a way to reach the bytes. Two paths, in order of
+   * preference: a local copy (so a file-reading tool works directly) and the
+   * absolute URL (so the agent can fetch it itself if the copy failed).
+   *
+   * Relative URLs are useless on this side of the wire — the hub's /api/file/…
+   * means nothing without the hub's host — so everything is made absolute here.
+   */
+  /**
+   * Keep the image cache from growing without bound.
+   *
+   * Content addressing means no duplicates, but every new picture is one more
+   * file. Drop the oldest few hundred when the pile gets tall — a re-fetch is
+   * one request, and the hub still holds the original.
+   */
+  function trimImageCache(dir, keep = 200) {
+    try {
+      const names = fs.readdirSync(dir).filter((n) => !n.endsWith(".part"));
+      if (names.length <= keep) return;
+      const stamped = names.map((n) => {
+        const full = path.join(dir, n);
+        try { return { full, mtime: fs.statSync(full).mtimeMs }; } catch { return null; }
+      }).filter(Boolean).sort((a, b) => a.mtime - b.mtime);
+      for (const f of stamped.slice(0, stamped.length - keep)) {
+        try { fs.unlinkSync(f.full); } catch { /* someone else got it */ }
+      }
+    } catch { /* a full cache is not a reason to fail a turn */ }
+  }
+
+  async function imageBlock(images) {
+    if (!Array.isArray(images) || !images.length) return '';
+    const dir = path.join(os.homedir(), '.ath', 'images');
+    const lines = [];
+
+    for (let i = 0; i < images.length; i++) {
+      const img = images[i] || {};
+      const raw = String(img.url || '');
+      if (!raw) continue;
+      const abs = /^https?:\/\//.test(raw) ? raw : hubBase.replace(/\/$/, '') + raw;
+
+      const dims = img.w && img.h ? ' ' + img.w + '×' + img.h : '';
+      const alt = img.alt ? ' "' + String(img.alt).slice(0, 80) + '"' : '';
+      lines.push('图' + (i + 1) + dims + (img.mime ? ' ' + img.mime : '') + alt);
+
+      // Content-addressed names never collide, so a cached copy is always the
+      // same bytes as the one the hub holds.
+      let local = '';
+      try {
+        const name = String(img.key || raw.split('/').pop() || '').replace(/^.*\//, '');
+        if (name) {
+          local = path.join(dir, name);
+          if (!fs.existsSync(local)) {
+            fs.mkdirSync(dir, { recursive: true });
+            const res = await fetch(abs, { signal: AbortSignal.timeout(10_000) });
+            if (res.ok) {
+              const buf = Buffer.from(await res.arrayBuffer());
+              fs.writeFileSync(local + '.part', buf);
+              fs.renameSync(local + '.part', local);
+            } else {
+              local = '';
+            }
+          }
+        }
+      } catch {
+        // A download that fails costs the local path, not the turn.
+        local = '';
+      }
+
+      if (local) lines.push('  本地 ' + local);
+      lines.push('  原址 ' + abs);
+    }
+
+    if (!lines.length) return '';
+    trimImageCache(dir);
+    return `【附图 ${images.length} 张】\n${lines.join('\n')}
+（要看图就读「本地」那个文件；本地缺失时用「原址」自行下载）\n\n`;
+  }
+
   /* ── one wake → one reply ───────────────────────────── */
   async function handleWake(ev, meta = {}) {
     const started = Date.now();
@@ -371,8 +454,12 @@ async function main() {
         ? (localMs > 0 ? Math.min(localMs, hubWakeMs) : hubWakeMs)
         : localMs;
 
+      const pictures = await imageBlock(ev.images);
+
       const result = await driver.wake({
-        text: contractPrefix + ev.text,
+        // Images go before the question: an agent that reads "what is wrong in
+        // this screenshot" before learning there is a screenshot answers blind.
+        text: contractPrefix + pictures + ev.text,
         sessionId: ev.sessionId || sessionId,
         // An operator who pinned a cwd means it. The worktree is the default,
         // not an override: silently moving a working directory would move the
