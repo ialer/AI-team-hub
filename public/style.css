@@ -1214,3 +1214,83 @@ textarea::placeholder { color: var(--text-faint); }
 .task-chip.completed { border-color: rgba(34, 197, 94, .4); background: rgba(34, 197, 94, .08); color: #22c55e; }
 .task-chip.failed, .task-chip.rejected { border-color: rgba(244, 33, 46, .4); background: rgba(244, 33, 46, .08); color: #f4212e; }
 .task-chip.canceled { opacity: .6; }
+
+/* Task detail — the panel shows state, this shows the evidence behind it. */
+.task-dialog {
+  width: min(620px, calc(100vw - 32px));
+  max-height: min(76vh, 720px);
+  padding: 0;
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  background: var(--bg-elev);
+  color: var(--fg);
+  overflow: hidden;
+}
+.task-dialog::backdrop { background: rgba(0, 0, 0, .55); }
+.task-dialog-head {
+  display: flex; align-items: center; justify-content: space-between;
+  gap: 12px; padding: 14px 16px; border-bottom: 1px solid var(--line);
+}
+.task-dialog-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+.task-dialog-x {
+  border: 0; background: transparent; color: var(--fg-dim);
+  font-size: 16px; cursor: pointer; padding: 4px 8px; border-radius: 6px;
+}
+.task-dialog-x:hover { background: var(--bg-hover); color: var(--fg); }
+.task-dialog-body { padding: 14px 16px 18px; overflow: auto; max-height: calc(76vh - 56px); }
+
+.task-kv { display: grid; grid-template-columns: 92px 1fr; gap: 6px 12px; margin: 0 0 14px; font-size: 13px; }
+.task-kv dt { color: var(--fg-dim); }
+.task-kv dd { margin: 0; word-break: break-word; }
+
+.task-section { margin-top: 16px; }
+.task-section h3 {
+  margin: 0 0 8px; font-size: 12px; font-weight: 600;
+  color: var(--fg-dim); text-transform: uppercase; letter-spacing: .04em;
+}
+
+/* The accept command: monospace and selectable, because people copy it. */
+.task-cmd {
+  margin: 0; padding: 10px 12px; border-radius: 8px;
+  background: var(--bg-sunken, rgba(0,0,0,.25));
+  border: 1px solid var(--line);
+  font-family: var(--mono, ui-monospace, monospace);
+  font-size: 12px; line-height: 1.5;
+  white-space: pre-wrap; word-break: break-all;
+  user-select: text;
+}
+
+.task-attempt {
+  display: grid; grid-template-columns: 62px 74px 1fr; gap: 8px;
+  padding: 8px 10px; border-radius: 8px; margin-bottom: 6px;
+  border: 1px solid var(--line); font-size: 12px;
+}
+.task-attempt.ok { border-color: rgba(34,197,94,.35); background: rgba(34,197,94,.06); }
+.task-attempt.bad { border-color: rgba(244,33,46,.3); background: rgba(244,33,46,.05); }
+.task-attempt .t { color: var(--fg-dim); }
+.task-attempt .e { font-family: var(--mono, ui-monospace, monospace); }
+.task-attempt .o {
+  grid-column: 1 / -1; margin-top: 4px; padding-top: 6px;
+  border-top: 1px dashed var(--line);
+  font-family: var(--mono, ui-monospace, monospace);
+  white-space: pre-wrap; word-break: break-all; color: var(--fg-dim);
+  max-height: 120px; overflow: auto;
+}
+
+.task-art {
+  display: flex; align-items: center; gap: 8px;
+  padding: 7px 10px; border-radius: 8px; margin-bottom: 6px;
+  border: 1px solid var(--line); font-size: 12px;
+}
+.task-art .badge {
+  margin-left: auto; font-size: 11px; padding: 1px 7px; border-radius: 999px;
+  border: 1px solid var(--line); color: var(--fg-dim);
+}
+.task-art .badge.ok { color: #22c55e; border-color: rgba(34,197,94,.4); }
+
+.task-empty { color: var(--fg-dim); font-size: 12px; font-style: italic; }
+
+@media (max-width: 560px) {
+  .task-kv { grid-template-columns: 76px 1fr; }
+  .task-attempt { grid-template-columns: 1fr; }
+}

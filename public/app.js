@@ -440,7 +440,9 @@ function renderTaskChip(taskId) {
     + ' title="查看任务">📋 ' + escapeHtml(taskLabel(t, taskId)) + '</button>'
     + (t && t.waitingOn
       ? '<span class="task-wait">等 ' + escapeHtml(t.waitingOn) + (t.waitingFor ? '：' + escapeHtml(t.waitingFor) : '') + '</span>'
-      : '')
+      : (((String(t && t.status)) === 'submitted' || String(t && t.status) === 'working' || String(t && t.status) === 'input-required') && t.updatedAt && (Date.now() - t.updatedAt) > 24 * 3600 * 1000)
+        ? '<span class="task-wait">已停 ' + Math.floor((Date.now() - t.updatedAt) / 3600000) + ' 小时</span>'
+        : '')
     + '</div>';
 }
 
@@ -472,14 +474,79 @@ async function loadTasks() {
   } catch { /* tasks are additive; a failed load must not break the thread */ }
 }
 
+/**
+ * The evidence behind a task: what it is waiting for, the command that proves
+ * it, what each run returned, and which artifacts are still unverified.
+ *
+ * A chip can only show the state. The state is the claim; this is the proof.
+ */
 function showTask(id) {
   const t = state.tasks[id];
   if (!t) { toast('任务 ' + id + ' 未加载'); return; }
-  const parts = [t.title, TASK_STATUS_LABEL[t.status] || t.status];
-  if (t.owner) parts.push('负责 ' + t.owner);
-  if (t.requester) parts.push('请求 ' + t.requester);
-  if (t.waitingOn) parts.push('等 ' + t.waitingOn + (t.waitingFor ? '：' + t.waitingFor : ''));
-  toast(parts.join(' · '));
+  const dlg = document.getElementById('taskDialog');
+  if (!dlg) { toast(t.title); return; }
+
+  document.getElementById('taskDialogTitle').textContent = t.title || id;
+
+  const kv = [];
+  kv.push(['状态', TASK_STATUS_LABEL[t.status] || t.status]);
+  if (t.owner) kv.push(['负责', t.owner]);
+  if (t.requester) kv.push(['请求', t.requester]);
+  if (t.room) kv.push(['房间', t.room]);
+  if (t.waitingOn) kv.push(['等谁', t.waitingOn + (t.waitingFor ? ' — ' + t.waitingFor : '')]);
+  kv.push(['ID', t.id]);
+
+  let html = '<dl class="task-kv">'
+    + kv.map(([k, v]) => '<dt>' + escapeHtml(k) + '</dt><dd>' + escapeHtml(String(v)) + '</dd>').join('')
+    + '</dl>';
+
+  // The accept command. This is the difference between a task that can finish
+  // and one that can only be talked about.
+  if (t.accept && t.accept.cmd) {
+    html += '<div class="task-section"><h3>验收命令</h3>'
+      + '<pre class="task-cmd">' + escapeHtml(t.accept.cmd) + '</pre>'
+      + (t.accept.by ? '<div class="task-empty" style="margin-top:6px">由 ' + escapeHtml(t.accept.by) + ' 执行</div>' : '')
+      + '</div>';
+  } else {
+    html += '<div class="task-section"><h3>验收命令</h3>'
+      + '<div class="task-empty">没有验收命令 —— 这个任务只能靠人判断完成。</div></div>';
+  }
+
+  const attempts = Array.isArray(t.attempts) ? t.attempts : [];
+  html += '<div class="task-section"><h3>验收记录（' + attempts.length + '）</h3>';
+  if (!attempts.length) {
+    html += '<div class="task-empty">还没有跑过验收。</div>';
+  } else {
+    for (const a of attempts.slice().reverse()) {
+      const when = a.at ? new Date(a.at).toLocaleString('zh-CN', { hour12: false }) : '—';
+      html += '<div class="task-attempt ' + (a.ok ? 'ok' : 'bad') + '">'
+        + '<span class="t">' + escapeHtml(when) + '</span>'
+        + '<span class="e">exit ' + escapeHtml(String(a.exitCode ?? '—')) + '</span>'
+        + '<span>' + escapeHtml(a.by || '—') + ' · ' + (a.ok ? '通过' : '未通过') + '</span>'
+        + (a.output ? '<div class="o">' + escapeHtml(a.output) + '</div>' : '')
+        + '</div>';
+    }
+  }
+  html += '</div>';
+
+  const arts = Array.isArray(t.artifacts) ? t.artifacts : [];
+  if (arts.length) {
+    html += '<div class="task-section"><h3>产物（' + arts.filter((a) => a.verified).length + '/' + arts.length + ' 已验证）</h3>';
+    for (const a of arts) {
+      html += '<div class="task-art">'
+        + '<span>' + escapeHtml(a.name || a.uri || '—') + '</span>'
+        + '<span class="badge ' + (a.verified ? 'ok' : '') + '">' + (a.verified ? '已验证' : '未验证') + '</span>'
+        + '</div>';
+    }
+    html += '</div>';
+  }
+
+  if (t.notes) {
+    html += '<div class="task-section"><h3>备注</h3><div class="task-cmd">' + escapeHtml(t.notes) + '</div></div>';
+  }
+
+  document.getElementById('taskDialogBody').innerHTML = html;
+  if (!dlg.open) dlg.showModal();
 }
 
 /**
@@ -938,9 +1005,19 @@ function connectStream() {
   es.addEventListener('task', (e) => {
     const t = JSON.parse(e.data);
     if (!t || !t.id) return;
-    const next = { ...state.tasks, [t.id]: t };
+    const next = { ...state.tasks };
+    // A retired task is gone, not blank: leaving it in the map keeps chips on
+    // screen for something that no longer exists.
+    if (t.deleted === true) delete next[t.id];
+    else next[t.id] = t;
     store.set({ tasks: next });
     renderTaskChips();
+    // The dialog may be showing this task; refresh or close it.
+    const dlg = document.getElementById('taskDialog');
+    if (dlg && dlg.open) {
+      if (t.deleted === true) dlg.close();
+      else showTask(t.id);
+    }
   });
 
   es.addEventListener('presence', (e) => {

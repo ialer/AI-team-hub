@@ -329,3 +329,46 @@ test('messages outside a task are never suppressed', () => {
   hub.say({ room: 'team', from: 'yy', text: '@宁瑶 c' });
   assert.deepEqual(delivered, ['ningyao'], 'no task, no budget');
 });
+
+/* ── timestamps and staleness ────────────────────────── */
+
+test('a record with no timestamps reads as unknown, not as 1970', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ath-tasks-'));
+  fs.writeFileSync(path.join(dir, 'tasks.json'), JSON.stringify([
+    { id: 't1', title: 'old', status: 'submitted' },
+  ]));
+  const tasks = new TaskStore({ dataDir: dir });
+  const t = tasks.get('t1');
+  assert.equal(t.createdAt, 0, 'unknown, not a fabricated date');
+  assert.equal(t.updatedAt, 0);
+});
+
+test('an active task untouched past the limit is flagged in the panel line', () => {
+  const tasks = newTasks();
+  tasks.staleHours = 24;
+  const t = tasks.create({ title: 'waiting forever', waitingOn: 'ningyao', waitingBy: 'yy' });
+  // Backdate it by 30 hours.
+  tasks.update(t.id, { updatedAt: Date.now() - 30 * 3600 * 1000 });
+  const backdated = tasks.get(t.id);
+  backdated.updatedAt = Date.now() - 30 * 3600 * 1000;
+  const i = tasks.items.findIndex((x) => x.id === t.id);
+  tasks.items[i] = backdated;
+  assert.match(tasks.meta(backdated), /已停 30 小时/);
+});
+
+test('a finished task is never flagged as stale', () => {
+  const tasks = newTasks();
+  tasks.staleHours = 1;
+  const t = tasks.create({ title: 'done thing', accept: { cmd: 'echo ok' } });
+  tasks.verify(t.id, { by: 'yy', ok: true, exitCode: 0 });
+  const done = tasks.get(t.id);
+  done.updatedAt = Date.now() - 48 * 3600 * 1000;
+  assert.doesNotMatch(tasks.meta(done), /已停/);
+});
+
+test('a fresh task is not flagged', () => {
+  const tasks = newTasks();
+  tasks.staleHours = 24;
+  const t = tasks.create({ title: 'new', waitingOn: 'ningyao' });
+  assert.doesNotMatch(tasks.meta(tasks.get(t.id)), /已停/);
+});

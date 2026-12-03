@@ -66,9 +66,11 @@ function newId(prefix = 'tsk_') {
 }
 
 export class TaskStore {
-  constructor({ dataDir, log = null }) {
+  constructor({ dataDir, log = null, staleHours = 24 }) {
     this.file = path.join(dataDir, 'tasks.json');
     this.log = log;
+    // An active task untouched for this long gets a note in the panel line.
+    this.staleHours = Number(staleHours) || 0;
     this.read();
   }
 
@@ -89,6 +91,11 @@ export class TaskStore {
   normalize(t) {
     if (LEGACY_STATUS[t.status]) t = { ...t, status: LEGACY_STATUS[t.status] };
     else if (!STATUSES.includes(t.status)) t = { ...t, status: 'submitted' };
+    // Records written before the store owned timestamps have none. Say "unknown"
+    // with 0 rather than inventing a date — a task that claims to be from 1970
+    // is worse than one that admits it does not know.
+    if (!Number.isFinite(t.createdAt)) t = { ...t, createdAt: 0 };
+    if (!Number.isFinite(t.updatedAt)) t = { ...t, updatedAt: t.createdAt };
     if (Array.isArray(t.artifacts)) {
       t.artifacts = t.artifacts.map((a) => ({ ...a, id: a.id || newId('art_'), verified: !!a.verified }));
     }
@@ -298,6 +305,24 @@ export class TaskStore {
       task.owner ? '@' + task.owner : null,
       task.waitingOn ? '等 @' + task.waitingOn : null,
       total ? `产物 ${verified}/${total} 已验证` : null,
+      this.staleNote(task),
     ].filter(Boolean).join(' · ');
+  }
+
+  /**
+   * How long an unfinished task has sat still.
+   *
+   * Nothing else in the system notices this: a task waiting on someone who
+   * stopped answering looks identical to one waiting on someone who is about
+   * to. Measured 2026-12-03, a duplicate T4 task sat in input-required for
+   * 22 hours and the only reason anyone saw it was that I went looking.
+   */
+  staleNote(task) {
+    if (!ACTIVE.has(task.status)) return null;
+    const limit = this.staleHours;
+    if (!limit || !task.updatedAt) return null;
+    const hours = (Date.now() - task.updatedAt) / 3600000;
+    if (hours < limit) return null;
+    return `已停 ${Math.floor(hours)} 小时`;
   }
 }

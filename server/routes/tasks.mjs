@@ -1,16 +1,27 @@
-import { sendJson, readBody } from '../http.mjs';
+import { sendJson, readBody, authenticateAgent } from '../http.mjs';
 
 /**
  * Tasks: create, inspect, and move state.
  *
- * Reads are open like the rest of the human API. Writes record who moved the
- * task so the log explains a state change without replaying the conversation.
+ * Reads are open like the rest of the human API.
+ *
+ * `verify` is the exception, and it has to be: it is the one endpoint whose
+ * whole point is that a claim is backed by evidence. Measured 2026-12-03, an
+ * unauthenticated POST marked a task completed with `by: nobody` — which made
+ * "completion needs proof" true of the code and false of the system. The
+ * caller must now be a registered agent, and the attempt records who it was.
  */
 export function createTaskRoutes(ctx) {
-  const { tasks, sse, log } = ctx;
+  const { tasks, sse, log, registry } = ctx;
   if (!tasks) return async () => false;
 
   const view = (t) => t && { ...t };
+
+  /** The agent making this call, or a 401-shaped throw. */
+  const caller = (req, url) => {
+    if (!registry) throw Object.assign(new Error('registry not wired'), { status: 500 });
+    return authenticateAgent(registry, url, req);
+  };
 
   return async function taskRoutes(req, res, url, p) {
     if (p === '/api/tasks' && req.method === 'GET') {
@@ -42,9 +53,13 @@ export function createTaskRoutes(ctx) {
     const mv = p.match(/^\/api\/tasks\/([A-Za-z0-9_-]+)\/verify$/);
     if (mv && req.method === 'POST') {
       const id = mv[1];
+      let agent;
+      try { agent = caller(req, url); }
+      catch (e) { sendJson(res, e.status || 401, { error: e.status === 401 ? 'agent token required' : e.message }); return true; }
       try {
         const body = (await readBody(req)) || {};
-        const out = tasks.verify(id, body);
+        // The caller is the reporter; a body cannot claim to be someone else.
+        const out = tasks.verify(id, { ...body, by: agent.id });
         if (!out) { sendJson(res, 404, { error: 'no such task' }); return true; }
         sse.broadcast('task', out.task);
         const a = out.attempt;
@@ -60,9 +75,13 @@ export function createTaskRoutes(ctx) {
     const ma = p.match(/^\/api\/tasks\/([A-Za-z0-9_-]+)\/artifacts$/);
     if (ma && req.method === 'POST') {
       const id = ma[1];
+      let agent;
+      try { agent = caller(req, url); }
+      catch (e) { sendJson(res, e.status || 401, { error: e.status === 401 ? 'agent token required' : e.message }); return true; }
       try {
         const body = (await readBody(req)) || {};
-        const task = tasks.addArtifact(id, body);
+        // An artifact says who put it there; the token decides that, not the body.
+        const task = tasks.addArtifact(id, { ...body, addedBy: agent.id });
         if (!task) { sendJson(res, 404, { error: 'no such task' }); return true; }
         sse.broadcast('task', task);
         log.line(`task ${id}: artifact +"${String(body.name || body.uri || '').slice(0, 60)}"`);
@@ -76,6 +95,26 @@ export function createTaskRoutes(ctx) {
     const m = p.match(/^\/api\/tasks\/([A-Za-z0-9_-]+)$/);
     if (!m) return false;
     const id = m[1];
+
+    // DELETE /api/tasks/:id — retiring a task, not completing one. Any agent
+    // may retire its own; that is the whole permission model here, and it is
+    // enough because a retired task is visible in the log.
+    if (req.method === 'DELETE') {
+      let agent;
+      try { agent = caller(req, url); }
+      catch (e) { sendJson(res, e.status || 401, { error: e.status === 401 ? 'agent token required' : e.message }); return true; }
+      const gone = tasks.get(id);
+      if (!gone) { sendJson(res, 404, { error: 'no such task' }); return true; }
+      if (gone.owner && gone.owner !== agent.id && gone.requester !== agent.id) {
+        sendJson(res, 403, { error: 'not yours to retire' });
+        return true;
+      }
+      tasks.remove(id);
+      sse.broadcast('task', { id, deleted: true });
+      log.line(`task removed ${id} by ${agent.id}`);
+      sendJson(res, 200, { ok: true, id });
+      return true;
+    }
 
     if (req.method === 'GET') {
       const task = tasks.get(id);
