@@ -151,14 +151,22 @@ export class Hub {
   }
 
   /** An agent posts a reply (connector path). */
-  reply({ agentId, msgId, text, sessionId, sessionTokens, artifacts = [] }) {
+  reply({ agentId, msgId, text, sessionId, sessionTokens, artifacts = [], sessionScope = null }) {
     if (!this.registry.get(agentId)) throw new Error(`unknown agent ${agentId}`);
     const source = this.messages.find(msgId);
-    const scope = this.scopeFor(source);
+    // The connector echoes back the scope it was woken for. Falling back to
+    // "derive it from the source message" looked equivalent and was not:
+    // measured 2026-12-09, a reply whose msgId did not resolve wrote the task's
+    // session id into 'main', so the task thread then resumed the operator's
+    // conversation and the next wake blocked on a session already in use.
+    const scope = sessionScope || this.scopeFor(source);
+    // A reply with no resolvable source and no declared scope has nowhere to
+    // store a session id; storing it under 'main' would be a guess.
+    const canStore = !!sessionScope || !!source;
 
     // Store the id against the scope that produced it. 'main' also updates
     // presence, because that is what /api/agent/self and hello report.
-    if (this.sessions && sessionId) {
+    if (this.sessions && sessionId && canStore) {
       this.sessions.set(agentId, scope, sessionId, { tokens: sessionTokens });
     }
     if (scope === 'main' && (sessionId || sessionTokens)) {

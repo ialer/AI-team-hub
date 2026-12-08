@@ -64,7 +64,19 @@ if (-not $fp) {
 }
 
 try {
-  $argv = @($bin, '--profile', 'headless', '--json')
+  # --patch: the profile's own patch file is rewritten on every boot by
+  # whatever owns the model list (measured 2026-12-09: written, then gone 10
+  # seconds later, replaced by a version without the entry the default model
+  # needs). An overlay applied after the profile layer survives that.
+  #
+  # It must sit BEFORE the app arguments. The launcher takes
+  # `[--profile] <name> [options] [app-args...]`, so anything after --json is
+  # handed to the app and silently ignored — which is exactly how the first
+  # attempt failed.
+  $overlay = Join-Path $env:USERPROFILE '.dsh\profiles\headless\model-overlay.yml'
+  $argv = @($bin, '--profile', 'headless')
+  if (Test-Path $overlay) { $argv += @('--patch', $overlay) }
+  $argv += @('--json')
   if ($SessionId) { $argv += @('--session-id', $SessionId) }
   $argv += @($Text)
 

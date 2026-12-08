@@ -435,3 +435,37 @@ test('an operator reply updates main, not a task', () => {
   hub.reply({ agentId: 'ningyao', msgId: ask.id, text: 'hi', sessionId: 'session-main-reply' });
   assert.equal(hub.sessions.get('ningyao', 'main'), 'session-main-reply');
 });
+
+/* ── the reply says which thread it belongs to ────────
+   Deriving the scope from msgId looked equivalent and was not: when the
+   lookup missed, the task's session id landed in 'main' and the task thread
+   then resumed the operator's conversation. */
+
+test('an explicit sessionScope wins over the source message', () => {
+  const { hub, messages, tasks } = makeHub();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ath-sess-'));
+  hub.sessions = new SessionStore({ dataDir: dir });
+  const task = tasks.create({ title: 'T4' });
+  const ask = messages.append({ room: 'team', from: 'human', text: '@ningyao go', mentions: ['ningyao'], taskId: task.id });
+  hub.reply({ agentId: 'ningyao', msgId: ask.id, text: 'ok', sessionId: 'session-task', sessionScope: 'task:' + task.id });
+  assert.equal(hub.sessions.get('ningyao', 'task:' + task.id), 'session-task');
+  assert.equal(hub.sessions.get('ningyao', 'main'), null, 'main must not be touched');
+});
+
+test('a reply whose msgId does not resolve stores nothing', () => {
+  const { hub } = makeHub();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ath-sess-'));
+  hub.sessions = new SessionStore({ dataDir: dir });
+  hub.reply({ agentId: 'ningyao', msgId: 99999, text: 'stray', sessionId: 'session-stray' });
+  assert.equal(hub.sessions.get('ningyao', 'main'), null, 'a guess is worse than no record');
+  assert.equal(hub.sessions.get('ningyao', 'task:99999'), null);
+});
+
+test('a task wake never resolves to the operator session', () => {
+  const { hub, messages } = makeHub();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ath-sess-'));
+  hub.sessions = new SessionStore({ dataDir: dir });
+  hub.sessions.set('yy', 'main', 'session-main');
+  const m = messages.append({ room: 'team', from: 'human', text: '@yy do it', mentions: ['yy'], taskId: 'T1' });
+  assert.equal(hub.sessionForScope({ id: 'yy' }, 'task:T1'), null, 'must start a new conversation, not resume main');
+});

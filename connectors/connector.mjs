@@ -546,8 +546,11 @@ async function main() {
         body: JSON.stringify({
           msgId: ev.msgId,
           text: result.text,
-          // Report the id dsh actually used, whichever scope it was.
+          // Report the id dsh actually used, and say which thread it belongs
+          // to. The hub used to re-derive the scope from msgId, which silently
+          // fell back to 'main' whenever the lookup missed.
           sessionId: result.sessionId || scopedSessionId || undefined,
+          sessionScope: ev.sessionScope || 'main',
           sessionTokens: isMainScope ? usage.total : undefined,
         }),
       });
@@ -561,6 +564,7 @@ async function main() {
           msgId: ev.msgId,
           text: `⚠️ 处理失败：${String(e.message).slice(0, 300)}`,
           sessionId: scopedSessionId || undefined,
+          sessionScope: ev.sessionScope || 'main',
         }),
       }).catch(() => { /* the hub already knows */ });
     }
