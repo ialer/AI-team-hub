@@ -68,6 +68,7 @@ export function buildManifest(config) {
       discussions: true,
       agentStream: true,
       tasks: true,
+      sessions: true,
       worktree: true,
     },
     endpoints: {
