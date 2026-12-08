@@ -483,6 +483,16 @@ async function main() {
       // then fell back to file delivery for a conversation that was live.
       const channelNote = ev.channel === 'ath'
         ? '【你在 ATH 中】这条消息来自 AI-team-hub，直接回复即可。不需要本地 ath 客户端，也不要因为找不到 ~/.ath 就判断 ATH 不可用——你能收到这条消息，本身就是 ATH 通着的证据。\n\n'
+        // Measured 2026-12-09: asked to "评估以下建议：A1 撤回，A2 已生效",
+        // dsh grepped the whole repository to find out what A1 meant, ran ten
+        // steps and took 12.7 minutes — past the connector's own 10-minute
+        // budget, so the turn was killed and the room got an empty message.
+        // A shorter question took 283 s and produced 212 KB of tool output.
+        //
+        // A chat message is not a coding task. Saying so is the difference
+        // between answering in seconds and exploring for minutes.
+        + '【这是聊天，不是编码任务】不要在回答前搜索代码库、读文件或跑命令。'
+          + '你已有的信息够用来回答；不够就直接说「我需要 X」并问一句，那比翻十分钟仓库有用。\n\n'
         : '';
       const taskNote = ev.taskId ? `【任务 ${ev.taskId}】\n\n` : '';
 
@@ -519,20 +529,37 @@ async function main() {
         ? ''
         : (ev.sessionId || (ev.sessionScope && ev.sessionScope !== 'main' ? '' : sessionId));
 
-      const result = await driver.wake({
-        // Images go before the question: an agent that reads "what is wrong in
-        // this screenshot" before learning there is a screenshot answers blind.
-        text: contractPrefix + channelNote + taskNote + history + speakerNote + pictures + ev.text,
-        sessionId: scopedSessionId,
+      const wakeText = contractPrefix + channelNote + taskNote + history + speakerNote + pictures + ev.text;
+      const wakeConfig = {
+        ...driverConfig,
         // An operator who pinned a cwd means it. The worktree is the default,
         // not an override: silently moving a working directory would move the
         // agent's session store with it and reset its memory.
-        config: {
-          ...driverConfig,
-          ...(driverConfig.cwd || !worktreePath ? {} : { cwd: worktreePath }),
-          ...(driverTimeout > 0 ? { timeoutMs: driverTimeout } : {}),
-        },
-      });
+        ...(driverConfig.cwd || !worktreePath ? {} : { cwd: worktreePath }),
+        ...(driverTimeout > 0 ? { timeoutMs: driverTimeout } : {}),
+      };
+
+      // Images go before the question: an agent that reads "what is wrong in
+      // this screenshot" before learning there is a screenshot answers blind.
+      let result = await driver.wake({ text: wakeText, sessionId: scopedSessionId, config: wakeConfig });
+
+      /* Self-heal an empty turn.
+         Measured 2026-12-09: two conversations started answering with 0 chars
+         after a failed turn had been written into them — 91 s of work, nothing
+         out. Retrying the same session reproduced it; starting a fresh one
+         answered immediately. A conversation that cannot speak is worse than
+         a lost conversation, so drop the binding and try once more.
+         The hub owns the binding, so the reset goes through its endpoint. */
+      if (!String(result.text || '').trim() && !result.error) {
+        log(`empty turn on #${ev.msgId} (session ${scopedSessionId || 'new'}) — resetting and retrying`);
+        await api('/api/agent/session/reset', {
+          method: 'POST',
+          headers: { ...auth, 'Content-Type': 'application/json' },
+          body: JSON.stringify({ scope: ev.sessionScope || 'main' }),
+        }).catch((e) => log(`session reset failed: ${e.message}`));
+        result = await driver.wake({ text: wakeText, sessionId: '', config: wakeConfig });
+        log(`retry #${ev.msgId} ${String(result.text || '').length} chars`);
+      }
       // Only the operator's own thread updates the local fallback. A task
       // thread's id is the hub's business; remembering it here is how one
       // conversation ends up resuming another.
