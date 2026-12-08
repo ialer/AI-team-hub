@@ -168,6 +168,20 @@ export class WakeQueue {
     this.pending.delete(agentId);
   }
 
+  /**
+   * Take everything queued for this agent and empty the slot.
+   *
+   * Used when a WebSocket comes back up. A ws agent never polls, so a wake that
+   * arrived while the socket was down sits in this queue until retention drops
+   * it — measured 2026-12-09: a hub restart plus a 48-second reconnect window
+   * meant message #969 was stored, addressed, and never delivered.
+   */
+  drain(agentId) {
+    const list = this._prune(agentId);
+    this.pending.set(agentId, []);
+    return list.map((x) => x.payload);
+  }
+
   sizeFor(agentId) {
     return (this.pending.get(agentId) || []).length;
   }

@@ -6,7 +6,7 @@
 import { attachWebSocket } from './ws.mjs';
 
 export function attachRealtime(server, ctx) {
-  const { config, hub, registry, sse, sessions, log } = ctx;
+  const { config, hub, registry, sse, sessions, wakeQueue, log } = ctx;
   const wsAgents = new Map(); // agentId -> WsConnection
 
   attachWebSocket(server, {
@@ -39,6 +39,17 @@ export function attachRealtime(server, ctx) {
       log.line(`ws connect ${agentId}`);
 
       conn.sendJSON({ event: 'hello', data: { transport: 'ws', agent: agentId } });
+
+      // Hand over anything that queued while this socket was down.
+      //
+      // Measured 2026-12-09: the hub was rebuilt, ningyao's socket came back 48
+      // seconds later, and a wake sent in that gap (message #969) landed in the
+      // poll queue. A ws agent never polls, so the wake sat there until
+      // retention dropped it five minutes later: stored, addressed, delivered
+      // nowhere. "Queued" is only a delivery if somebody comes back for it.
+      const backlog = typeof wakeQueue?.drain === 'function' ? wakeQueue.drain(agentId) : [];
+      for (const payload of backlog) hub.deliverWake(agentId, payload, payload.msgId);
+      if (backlog.length) log.line(`ws reconnect ${agentId}: delivered ${backlog.length} queued wake(s)`);
 
       let streamRoom = null;
 
