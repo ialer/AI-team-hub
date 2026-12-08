@@ -70,7 +70,7 @@ function extract(text, pattern) {
  * hermes emits `{"type":"result",...,"tokens":{"input","output","total"}}`. Everything
  * here defaults to dsh's shape so existing configs keep working.
  */
-function parseNdjson(raw, {
+export function parseNdjson(raw, {
   textField = 'text',
   sessionField = 'sessionId',
   // Which row type carries the answer: 'final' (dsh) or 'result' (hermes).
@@ -92,11 +92,25 @@ function parseNdjson(raw, {
   let outputTokens = 0;
   let sawUsage = false;
 
+  // Reasoning is not the answer.
+  //
+  // Measured 2026-12-09: six messages went out from this connector whose body
+  // was the model's own thinking — "Let me carefully parse this...", English,
+  // first person — because the fallback below took any row carrying a `text`
+  // field. dsh streams reasoning rows before the final one, and a final row
+  // with an empty string made `!text` true again, so the last reasoning chunk
+  // won. Downstream that reads as an agent talking to itself in the wrong
+  // language, and it took a cross-node comparison to notice.
+  const REASONING_TYPES = new Set([
+    'reasoning', 'reasoning_delta', 'thinking', 'thought', 'thinking_delta',
+  ]);
+
   for (const line of String(raw || '').split('\n')) {
     const s = line.trim();
     if (!s.startsWith('{')) continue;
     let o;
     try { o = JSON.parse(s); } catch { continue; }
+    if (REASONING_TYPES.has(o.type) || o.reasoning === true) continue;
     if (o.type === 'session' && o.sessionId) sessionId = o.sessionId;
     if (o.type === finalType || o.type === 'final') {
       if (o.sessionId) sessionId = o.sessionId;
@@ -115,7 +129,9 @@ function parseNdjson(raw, {
         sawUsage = true;
       }
     }
-    if (o[textField] && !text) text = o[textField];
+    // Only a final row may supply the answer through the generic field. The
+    // old version took it from any row, which is how reasoning leaked.
+    if ((o.type === finalType || o.type === 'result') && o[textField]) text = o[textField];
     if (o[sessionField] && !sessionId) sessionId = o[sessionField];
   }
   return { text, sessionId, error, usage: sawUsage ? { inputTokens, outputTokens, totalTokens } : null };

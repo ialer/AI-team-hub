@@ -1,0 +1,94 @@
+# wake-ningwei.ps1 - serialised ATH wake for ningwei
+# Same idea as /data/wake-ningxi.sh: dsh holds an exclusive write handle per
+# session, so two concurrent wakes make the loser fail with
+# "already owned by an active write handle". flock is not available on Windows,
+# so this uses an exclusive file handle; when a wake really is in flight the
+# handle open fails and we wait.
+#
+# Also retries a lost race instead of reporting it as a failed turn: the loser
+# exits instantly, so letting it surface as "turn finished" makes the hub
+# release inFlight and immediately dispatch the next queued message, which then
+# loses the race again - the failure repeats forever.
+
+param(
+  [Parameter(Mandatory = $true)][string]$Text,
+  [string]$SessionId = ''
+)
+
+$ErrorActionPreference = 'Stop'
+
+$exe = 'D:\ai\DeepSeek Harness\DeepSeek Harness.exe'
+$bin = 'D:\ai\DeepSeek Harness\resources\app\dsh\node_modules\@deepseek-ai\dsh\lib\bin.js'
+$lockDir = Join-Path $env:USERPROFILE '.ath\wake-locks'
+$lockWaitSec = 300
+$retryDelaySec = 30
+$maxAttempts = 3
+
+New-Item -ItemType Directory -Force -Path $lockDir | Out-Null
+$key = if ($SessionId) { $SessionId -replace '[^\w.-]', '_' } else { 'fresh' }
+$lockPath = Join-Path $lockDir ($key + '.lock')
+
+function Invoke-Dsh([string[]]$ArgList) {
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $exe
+  foreach ($a in $ArgList) { $psi.ArgumentList.Add($a) }
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $psi.UseShellExecute = $false
+  $psi.WorkingDirectory = 'D:\ai\项目\NAS'
+  $psi.Environment['ELECTRON_RUN_AS_NODE'] = '1'
+  if (-not $psi.Environment.ContainsKey('MAGPIE_GATEWAY_KEY')) {
+    $psi.Environment['MAGPIE_GATEWAY_KEY'] = 'magpie'
+  }
+  $p = [System.Diagnostics.Process]::Start($psi)
+  $so = $p.StandardOutput.ReadToEnd()
+  $se = $p.StandardError.ReadToEnd()
+  $p.WaitForExit()
+  return [pscustomobject]@{ Stdout = $so; Stderr = $se; Code = $p.ExitCode }
+}
+
+# ---- acquire lock (exclusive handle = flock equivalent) ----
+$fp = $null
+$deadline = (Get-Date).AddSeconds($lockWaitSec)
+while ((Get-Date) -lt $deadline) {
+  try {
+    $fp = [System.IO.File]::Open($lockPath, [System.IO.FileMode]::OpenOrCreate, [System.IO.FileAccess]::ReadWrite, [System.IO.FileShare]::None)
+    break
+  } catch {
+    Start-Sleep -Seconds 2
+  }
+}
+if (-not $fp) {
+  Write-Output ('{"error":"wake: session still busy after ' + $lockWaitSec + 's"}')
+  exit 0
+}
+
+try {
+  $argv = @($bin, '--profile', 'headless', '--json')
+  if ($SessionId) { $argv += @('--session-id', $SessionId) }
+  $argv += @($Text)
+
+  $lastStderr = ''
+  for ($attempt = 1; $attempt -le $maxAttempts; $attempt++) {
+    $r = Invoke-Dsh $argv
+    $combined = $r.Stdout + '\n' + $r.Stderr
+    if ($combined -match 'already owned by an active write handle') {
+      # Lost a race against a wake we cannot see (another connector process, a
+      # leftover from a killed run). Wait, then try again while still holding
+      # our lock so no new local wake jumps the queue.
+      Start-Sleep -Seconds $retryDelaySec
+      continue
+    }
+    [Console]::Out.Write($r.Stdout)
+    $lastStderr = $r.Stderr
+    if ($r.Code -ne 0 -and -not $r.Stdout.Trim()) {
+      Write-Output ('{"error":' + (ConvertTo-Json -Compress -InputObject ($lastStderr.Trim() -replace '\s+',' ' | ForEach-Object { $_.Substring(0, [Math]::Min(300, $_.Length)) })) + '}')
+      exit 0
+    }
+    exit $r.Code
+  }
+  Write-Output ('{"error":"wake: session still owned after ' + $maxAttempts + ' attempts"}')
+  exit 0
+} finally {
+  if ($fp) { $fp.Close(); $fp.Dispose() }
+}
