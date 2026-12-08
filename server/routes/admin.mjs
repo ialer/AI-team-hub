@@ -40,6 +40,25 @@ export function createAdminRoutes(ctx) {
       return true;
     }
 
+    /* POST /api/admin/in-flight/clear — release an agent the hub thinks is busy.
+       Without this, a wake whose connector died mid-turn keeps the slot forever
+       and every later message queues behind it. Measured 2026-12-09: ningwei
+       showed "busy" for 14 minutes after its dsh process had been killed, and
+       the only recovery was restarting the hub — which drops every other
+       agent's in-flight state too.
+       Body: { agent? } — omit to release all. */
+    if (p === '/api/admin/in-flight/clear' && req.method === 'POST') {
+      const token = req.headers['x-admin-token'] || bearer(req) || url.searchParams.get('admin');
+      if (!registry.verifyAdmin(token)) { sendJson(res, 401, { error: 'admin token required' }); return true; }
+      const body = (await readBody(req)) || {};
+      const before = [...hub.inFlight.keys()];
+      const targets = body.agent ? before.filter((id) => id === body.agent) : before;
+      for (const id of targets) hub.expireInFlight(id, 'admin');
+      log.line(`in-flight cleared by admin: ${targets.join(', ') || 'none'}`);
+      sendJson(res, 200, { ok: true, cleared: targets, was: before });
+      return true;
+    }
+
     if (p === '/api/admin/invites' && (req.method === 'GET' || req.method === 'POST')) {
       const token = req.headers['x-admin-token'] || bearer(req) || url.searchParams.get('admin');
       if (!registry.verifyAdmin(token)) { sendJson(res, 401, { error: 'admin token required' }); return true; }

@@ -34,6 +34,13 @@ function Invoke-Dsh([string[]]$ArgList) {
   foreach ($a in $ArgList) { $psi.ArgumentList.Add($a) }
   $psi.RedirectStandardOutput = $true
   $psi.RedirectStandardError = $true
+  # stdin MUST be redirected and closed.
+  #
+  # Measured 2026-12-09: the same dsh invocation finished in 4.7 s when run
+  # from a console and never finished when run from the connector. The
+  # difference was stdin — without redirection the child inherits the
+  # connector's pipe, and dsh waits on it forever instead of seeing EOF.
+  $psi.RedirectStandardInput = $true
   $psi.UseShellExecute = $false
   $psi.WorkingDirectory = 'D:\ai\项目\NAS'
   $psi.Environment['ELECTRON_RUN_AS_NODE'] = '1'
@@ -41,9 +48,14 @@ function Invoke-Dsh([string[]]$ArgList) {
     $psi.Environment['MAGPIE_GATEWAY_KEY'] = 'magpie'
   }
   $p = [System.Diagnostics.Process]::Start($psi)
-  $so = $p.StandardOutput.ReadToEnd()
-  $se = $p.StandardError.ReadToEnd()
+  $p.StandardInput.Close()
+  # Read both pipes concurrently. Reading stdout to completion before touching
+  # stderr deadlocks as soon as the child fills the stderr buffer.
+  $soTask = $p.StandardOutput.ReadToEndAsync()
+  $seTask = $p.StandardError.ReadToEndAsync()
   $p.WaitForExit()
+  $so = $soTask.Result
+  $se = $seTask.Result
   return [pscustomobject]@{ Stdout = $so; Stderr = $se; Code = $p.ExitCode }
 }
 

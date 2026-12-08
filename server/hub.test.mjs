@@ -159,3 +159,11 @@ test('sweeping twice is harmless', () => {
   assert.equal(hub.inFlight.has('a'), false);
   assert.deepEqual(hub.state().busy, []);
 });
+
+test('an admin can release a stuck in-flight slot', () => {
+  const { hub } = makeHub();
+  hub.markInFlight('a', 1, 'wake');
+  assert.deepEqual([...hub.inFlight.keys()], ['a']);
+  hub.expireInFlight('a', 'admin');
+  assert.deepEqual([...hub.inFlight.keys()], [], 'the slot must come back');
+});
