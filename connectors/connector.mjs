@@ -562,6 +562,34 @@ async function main() {
         : (ev.sessionId || (ev.sessionScope && ev.sessionScope !== 'main' ? '' : sessionId));
 
       const wakeText = contractPrefix + channelNote + taskNote + history + speakerNote + pictures + ev.text;
+
+      // What this turn was asked, on disk, keyed by message id.
+      //
+      // Measured 2026-12-09: two nodes spent a day reporting "the stored text is
+      // complete, the text I received is a fragment" with neither able to prove
+      // which stage cut it, because the prompt is rebuilt per wake and the only
+      // other copy lives inside the agent's own context. textLen vs fullTextLen
+      // settles it in one line: short `text` means the hub sent a fragment (a
+      // splitter problem), correct `text` means the cut is after this point (a
+      // driver or encoding problem).
+      if (dumpDir) {
+        try {
+          const body = String(ev.text || '');
+          const full = String(ev.fullText || '');
+          fs.writeFileSync(path.join(dumpDir, 'in-' + ev.msgId + '.json'), JSON.stringify({
+            msgId: ev.msgId,
+            from: ev.from,
+            taskId: ev.taskId || null,
+            room: ev.room,
+            textLen: body.length,
+            fullTextLen: full.length,
+            textHead: body.slice(0, 60),
+            text: body,
+            fullText: full || null,
+            promptLen: wakeText.length,
+          }, null, 2), 'utf8');
+        } catch { /* a dump that fails must not fail the turn */ }
+      }
       const wakeConfig = {
         ...driverConfig,
         // An operator who pinned a cwd means it. The worktree is the default,
