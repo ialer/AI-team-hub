@@ -7,8 +7,9 @@
  * `fullText` for anyone who needs the wider context.
  *
  * Rules, in order:
- *   1. Two or more mentions -> split at each `@agent` boundary; the trailing
- *      block with no mention of its own becomes a shared `broadcast` segment.
+ *   1. Two or more mentions -> split at each *line-leading* `@agent`; a token
+ *      inside a sentence is content, not an address. The trailing block with no
+ *      mention of its own becomes part of the preceding agent's slice.
  *   2. Exactly one mention  -> the whole text is that agent's segment (this is
  *      what every existing message already does, so nothing changes).
  *   3. No mentions          -> no segments at all; nobody was addressed.
@@ -43,6 +44,21 @@ export function parseSegments(text, mentions, agents) {
   const hits = [];
   let m;
   while ((m = aliasRe.exec(raw)) !== null) {
+    // Only a line-leading token opens a section.
+    //
+    // Measured 2026-12-08 on hub message #929: every @token in the body was
+    // treated as a boundary, so each addressee got the fragment between two
+    // in-line mentions. ningyao received the single character "后" while the
+    // stored message was 704 characters — and her own receipt, which quoted a
+    // mention, was the thing that cut her off.
+    //
+    // A quoted line (`> @ningwei …`) is excluded by the same test: its prefix
+    // is not whitespace. A fenced code block is *not* excluded — a fence line
+    // starts with ``` and the line under it is line-leading — so a mention
+    // inside a fence still splits. That belongs to the block/quote patch, which
+    // builds on this one; docs/ADDRESSING.md records the ownership.
+    const lineStart = raw.lastIndexOf('\n', m.index - 1) + 1;
+    if (raw.slice(lineStart, m.index).trim() !== '') continue;
     hits.push({ start: m.index, end: m.index + m[0].length, token: m[1] });
   }
 
