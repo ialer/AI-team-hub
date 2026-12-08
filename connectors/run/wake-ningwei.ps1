@@ -90,6 +90,15 @@ try {
   if (Test-Path $overlay) { $argv += @('--patch', $overlay) }
   $argv += @('--json')
   if ($SessionId) { $argv += @('--session-id', $SessionId) }
+  # '--' ends option parsing. Without it a prompt that starts with '---'
+  # (the team contract begins with a YAML front-matter fence) is read as an
+  # unknown option and the turn dies before it starts:
+  #   unknown option '---
+version: 2026.11.26-2
+...'
+  # Measured 2026-12-09: this is why some wakes answered and others returned
+  # an empty message in seconds — the ones that failed all carried the contract.
+  $argv += @('--')
   $argv += @($Text)
 
   $lastStderr = ''
