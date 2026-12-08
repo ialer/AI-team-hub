@@ -167,3 +167,29 @@ test('an admin can release a stuck in-flight slot', () => {
   hub.expireInFlight('a', 'admin');
   assert.deepEqual([...hub.inFlight.keys()], [], 'the slot must come back');
 });
+
+/* A session reset under a live turn kills work in progress. The endpoint needs
+   to be able to say "not now" with a reason, so the hub has to expose the slot
+   it is holding — without handing out the timer object. */
+
+test('inFlightFor names the turn that is running, and null when idle', () => {
+  const { hub } = makeHub();
+  assert.equal(hub.inFlightFor('a'), null, 'an idle agent reports nothing');
+
+  hub.wake(msg(7));
+  const running = hub.inFlightFor('a');
+  assert.equal(running.msgId, 7);
+  assert.equal(typeof running.deadline, 'number');
+  assert.equal(typeof running.startedAt, 'number');
+  assert.equal(hub.inFlightFor('b'), null, 'one busy agent says nothing about another');
+});
+
+test('an expired entry stops counting as running after a sweep', () => {
+  // Otherwise a wedged slot would make the reset endpoint refuse forever, which
+  // is the same failure the endpoint exists to fix.
+  const { hub } = makeHub();
+  hub.wake(msg(8));
+  hub.inFlight.get('a').deadline = Date.now() - 1;
+  hub.sweepExpiredInFlight();
+  assert.equal(hub.inFlightFor('a'), null);
+});

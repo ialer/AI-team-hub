@@ -44,9 +44,36 @@ export function createAgentRoutes(ctx) {
       catch (e) { sendJson(res, e.status || 401, { error: 'agent token required' }); return true; }
       const body = (await readBody(req)) || {};
       const scope = String(body.scope || 'main');
+
+      // A reset under a live turn kills the work and leaves the room waiting for
+      // a reply that never comes. Releases that already expired do not count —
+      // otherwise a wedged entry would make the endpoint permanently refuse.
+      hub.sweepExpiredInFlight();
+      const running = hub.inFlightFor(agent.id);
+      if (running) {
+        sendJson(res, 409, {
+          ok: false,
+          error: 'a turn is in flight; let it finish, or release it with POST /api/admin/in-flight/clear first',
+          inFlight: running,
+        });
+        return true;
+      }
+
+      // Answer with what actually changed. "Did it work" is not a question a
+      // caller should have to answer by asking again.
+      const before = sessions.describe(agent.id, scope);
       const dropped = sessions.reset(agent.id, scope);
+      const after = sessions.describe(agent.id, scope);
       log.line(`session reset ${agent.id} [${scope}] ${dropped ? 'dropped ' + dropped : 'nothing to drop'}`);
-      sendJson(res, 200, { ok: true, agent: agent.id, scope, dropped });
+      sendJson(res, 200, {
+        ok: true,
+        agent: agent.id,
+        scope,
+        dropped,
+        before,
+        after,
+        threads: sessions.list(agent.id).length,
+      });
       return true;
     }
 

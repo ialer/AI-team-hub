@@ -590,6 +590,25 @@ export class Hub {
   }
 
   /**
+   * The turn this agent is running right now, if any.
+   *
+   * Used by the session-reset endpoint. Dropping a binding under a live turn
+   * kills the work in progress and leaves the room waiting for a reply that
+   * will never arrive, so the caller needs to know before it deletes anything.
+   * The hub only answers what it knows; the decision is the caller's.
+   */
+  inFlightFor(agentId) {
+    const entry = this.inFlight.get(agentId);
+    if (!entry) return null;
+    return {
+      msgId: entry.msgId,
+      phase: entry.phase,
+      startedAt: entry.startedAt,
+      deadline: entry.deadline,
+    };
+  }
+
+  /**
    * Release one in-flight entry and say so once. Split out of markInFlight so
    * the periodic sweep can call the same path with a different reason.
    */
