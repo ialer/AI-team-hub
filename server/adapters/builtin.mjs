@@ -18,6 +18,14 @@ function fill(value, vars) {
   return String(value).replace(/\{(text|sessionId)\}/g, (_, k) => vars[k] ?? '');
 }
 
+/** Substitute placeholders in every env value, leaving the rest untouched. */
+function fillEnv(env, vars) {
+  if (!env) return env;
+  const out = {};
+  for (const [k, v] of Object.entries(env)) out[k] = fill(v, vars);
+  return out;
+}
+
 /**
  * Turn a session flag into argv tokens.
  *
@@ -32,7 +40,15 @@ export function sessionArgs(flagTemplate, sessionId) {
   return fill1(flagTemplate).split(/\s+/).filter(Boolean);
 }
 function runProcess(command, args, { timeoutMs = 180000, cwd, env } = {}) {  return new Promise((resolve) => {
-    const child = spawn(command, args, { cwd, env: { ...process.env, ...env }, stdio: ['ignore', 'pipe', 'pipe'] });
+    // stdin is a closed pipe, not 'ignore'.
+    //
+    // Measured 2026-12-09: the same invocation produced a full answer when run
+    // from a shell and a 0-character final row through this function. 'ignore'
+    // maps stdin to NUL; dsh's Electron bootstrap treats a real closed pipe
+    // differently and the model ends up spending its whole budget on reasoning
+    // with no content emitted (outputTokens 3378, text length 0).
+    const child = spawn(command, args, { cwd, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
+    try { child.stdin.end(); } catch { /* already gone */ }
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => {
@@ -189,7 +205,16 @@ export const cliJson = {
     args.push(...sessionArgs(config.sessionFlag, sessionId));
     const r = await runProcess(fill(config.command, vars), args, {
       timeoutMs: config.timeoutMs,
-      env: config.env,
+      // {text} and {sessionId} resolve in env too, so a wrapper script can take
+      // the prompt through the environment instead of argv.
+      //
+      // Measured 2026-12-09: passing a multi-paragraph prompt as
+      // `-File script.ps1 -Text "<two lines>"` handed the script only the first
+      // line — PowerShell splits on the newlines. A wake carrying the team
+      // contract plus a two-paragraph message came back with 0 characters
+      // every time; a one-line prompt answered in 9 s. The environment is the
+      // one channel that keeps newlines intact.
+      env: fillEnv(config.env, vars),
       cwd: config.cwd,
     });
     const parsed = parseNdjson(r.stdout, config.fields || {});

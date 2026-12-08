@@ -541,7 +541,10 @@ async function main() {
 
       // Images go before the question: an agent that reads "what is wrong in
       // this screenshot" before learning there is a screenshot answers blind.
+
       let result = await driver.wake({ text: wakeText, sessionId: scopedSessionId, config: wakeConfig });
+
+
 
       /* Self-heal an empty turn.
          Measured 2026-12-09: two conversations started answering with 0 chars
@@ -551,14 +554,31 @@ async function main() {
          a lost conversation, so drop the binding and try once more.
          The hub owns the binding, so the reset goes through its endpoint. */
       if (!String(result.text || '').trim() && !result.error) {
-        log(`empty turn on #${ev.msgId} (session ${scopedSessionId || 'new'}) — resetting and retrying`);
+        // Measured 2026-12-09: a long message carrying the contract plus the
+        // message history came back as final with text '' while the model had
+        // spent 3378 output tokens on reasoning. The same text answered
+        // normally when the contract and history were left out. So retry
+        // lean before giving up: speaker + question, nothing else.
+        log('empty turn on #' + ev.msgId + ' (' + wakeText.length + ' chars) - retrying lean');
         await api('/api/agent/session/reset', {
           method: 'POST',
           headers: { ...auth, 'Content-Type': 'application/json' },
           body: JSON.stringify({ scope: ev.sessionScope || 'main' }),
-        }).catch((e) => log(`session reset failed: ${e.message}`));
-        result = await driver.wake({ text: wakeText, sessionId: '', config: wakeConfig });
-        log(`retry #${ev.msgId} ${String(result.text || '').length} chars`);
+        }).catch((e) => log('session reset failed: ' + e.message));
+
+        const leanText = speakerNote + pictures
+          + '【你在 ATH 中，这是聊天。直接回答，不要搜索代码库。】\n\n'
+          + ev.text;
+        result = await driver.wake({ text: leanText, sessionId: '', config: wakeConfig });
+        log('lean retry #' + ev.msgId + ': ' + String(result.text || '').length + ' chars (full was ' + wakeText.length + ')');
+
+        if (!String(result.text || '').trim()) {
+          // A blank bubble tells the reader nothing. Say what happened.
+          const outTok = (result.usage && result.usage.outputTokens) || '?';
+          result = { ...result, text: '（这条我没能生成回复：模型把 ' + outTok
+            + ' 个输出 token 全用在思考上，正文是空的。原文 ' + wakeText.length
+            + ' 字符。把它拆成几条重发通常能过。）' };
+        }
       }
       // Only the operator's own thread updates the local fallback. A task
       // thread's id is the hub's business; remembering it here is how one

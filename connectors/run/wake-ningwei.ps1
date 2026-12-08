@@ -1,4 +1,4 @@
-# wake-ningwei.ps1 - serialised ATH wake for ningwei
+﻿# wake-ningwei.ps1 - serialised ATH wake for ningwei
 # Same idea as /data/wake-ningxi.sh: dsh holds an exclusive write handle per
 # session, so two concurrent wakes make the loser fail with
 # "already owned by an active write handle". flock is not available on Windows,
@@ -11,9 +11,27 @@
 # loses the race again - the failure repeats forever.
 
 param(
-  [Parameter(Mandatory = $true)][string]$Text,
+  [string]$Text = '',
   [string]$SessionId = ''
 )
+
+# The prompt arrives through an environment variable, not -Text.
+#
+# Measured 2026-12-09: a wake carrying the team contract plus a multi-paragraph
+# message came back with 0 characters every time, while a one-line prompt
+# answered in 9 s. `-File script.ps1 -Text "<two lines>"` splits on the
+# newlines and hands the script only the first fragment -- so the agent
+# answered a truncated question, or nothing at all.
+#
+# The environment is the only channel that carries newlines intact through
+# ProcessStartInfo, and the prompt is bounded (contract + a message), well
+# under the limit.
+if (-not $Text) { $Text = $env:ATH_WAKE_TEXT }
+if (-not $SessionId) { $SessionId = $env:ATH_WAKE_SESSION_ID }
+if (-not $Text) {
+  Write-Output (@{ error = 'wake: no prompt text (ATH_WAKE_TEXT empty)' } | ConvertTo-Json -Compress)
+  exit 0
+}
 
 $ErrorActionPreference = 'Stop'
 
@@ -90,14 +108,12 @@ try {
   if (Test-Path $overlay) { $argv += @('--patch', $overlay) }
   $argv += @('--json')
   if ($SessionId) { $argv += @('--session-id', $SessionId) }
-  # '--' ends option parsing. Without it a prompt that starts with '---'
-  # (the team contract begins with a YAML front-matter fence) is read as an
-  # unknown option and the turn dies before it starts:
-  #   unknown option '---
-version: 2026.11.26-2
-...'
+  # '--' ends option parsing. Without it a prompt that starts with a YAML
+  # front-matter fence (the team contract begins with one) is read as an
+  # unknown option and the turn dies before it starts, with
+  # "unknown option" naming the fence and the version line under it.
   # Measured 2026-12-09: this is why some wakes answered and others returned
-  # an empty message in seconds — the ones that failed all carried the contract.
+  # an empty message in seconds -- the ones that failed all carried the contract.
   $argv += @('--')
   $argv += @($Text)
 
@@ -112,15 +128,26 @@ version: 2026.11.26-2
       Start-Sleep -Seconds $retryDelaySec
       continue
     }
+    # An exit 0 with no final row is not success: the caller would store an
+    # empty reply and the room would show a blank message. Say why instead.
+    $hasFinal = ($r.Stdout -match '"type":"final"') -or ($r.Stdout -match '"type":"result"')
+    if ($r.Code -eq 0 -and -not $hasFinal) {
+      [Console]::Error.WriteLine('wake: dsh exited 0 with ' + $r.Stdout.Length + ' B of stdout but no final row; stderr=' + $r.Stderr.Length + ' B')
+      if ($r.Stderr) { [Console]::Error.WriteLine($r.Stderr.Substring(0, [Math]::Min(500, $r.Stderr.Length))) }
+      Write-Output (@{ error = 'wake: dsh produced no final row (exit 0, ' + $r.Stdout.Length + ' B stdout)' } | ConvertTo-Json -Compress)
+      exit 0
+    }
     [Console]::Out.Write($r.Stdout)
     $lastStderr = $r.Stderr
     if ($r.Code -ne 0 -and -not $r.Stdout.Trim()) {
-      Write-Output ('{"error":' + (ConvertTo-Json -Compress -InputObject ($lastStderr.Trim() -replace '\s+',' ' | ForEach-Object { $_.Substring(0, [Math]::Min(300, $_.Length)) })) + '}')
+      $msg = $lastStderr.Trim() -replace '\s+', ' '
+      if ($msg.Length -gt 300) { $msg = $msg.Substring(0, 300) }
+      Write-Output (@{ error = $msg } | ConvertTo-Json -Compress)
       exit 0
     }
     exit $r.Code
   }
-  Write-Output ('{"error":"wake: session still owned after ' + $maxAttempts + ' attempts"}')
+  Write-Output (@{ error = "wake: session still owned after $maxAttempts attempts" } | ConvertTo-Json -Compress)
   exit 0
 } finally {
   if ($fp) { $fp.Close(); $fp.Dispose() }
