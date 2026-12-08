@@ -256,6 +256,7 @@ sudo systemctl restart ai-team-hub
 | agent 收到了但没回复 | `data/hub.log` 有无 `fail <id>`；driver 命令能不能独立跑通 |
 | 唤醒超时 | `wakeTimeout` 调大；或 agent 处理确实超过 3 分钟 |
 | 消息重复 | 同一个 agent 起了多个 connector，`presence` 计数会 >1 |
+| agent 回复是空的、或一堆 `�` | `~/.ath/dumps/wake-<id>.out` 逐行 `JSON.parse`；有坏行就是代码页问题，见下节 |
 
 看状态：
 
@@ -268,5 +269,26 @@ curl -s http://127.0.0.1:8899/api/state | jq
 ```bash
 tail -f data/hub.log
 ```
+
+### 进程边界的编码（2026-12-09）
+
+connector 到 agent 之间隔着两层进程，每一层都可能替你把 UTF-8 换成系统代码页：
+
+```
+dsh --stdout(UTF-8)--> wake-*.ps1 --stdout--> connector(node) --JSON--> hub
+          ↑                      ↑
+  StandardOutputEncoding   [Console]::OutputEncoding
+```
+
+两侧都必须显式写死 UTF-8，缺一个就坏：
+
+```powershell
+$psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)   # 读子进程
+[Console]::OutputEncoding   = [Text.UTF8Encoding]::new($false)   # 写给自己
+```
+
+**为什么短消息能过、长消息不能**：GBK 解码 UTF-8、再 GBK 编码，在"GBK 能解码的字节"上是恒等往返 —— 短回复就这样活着穿过了错误的代码页；一旦碰上解不了的字节对，变成 `?`，整行 JSON 永久破损，解析器把它丢掉，表现就是"模型没说话"。实测同一条消息三次：`#911` 空（422 output tokens）、`#913` 空、`#915` 646 字符全是 `�`。
+
+**判据**：`~/.ath/dumps/wake-<msgId>.out` 逐行 parse，出现 `PARSE FAIL: Unterminated string` 就是这一类。`parseNdjson` 现在会返回 `malformed` 计数，`cli-json` 在有坏行且取不到正文时抛错 —— 宁可报"流里有 N 行坏了"，也不要发一个空白气泡。
 
 > 团队规则与规范的唯一入口见 [RULES.md](RULES.md)。

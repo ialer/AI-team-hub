@@ -104,3 +104,35 @@ test('hermes result rows still supply the answer', () => {
   const raw = ndjson([{ type: 'result', text: 'done' }]);
   assert.equal(parseNdjson(raw).text, 'done');
 });
+
+/* ── a row that cannot be parsed must be counted, not dropped ──
+   Measured 2026-12-09: a final row whose text contained U+FFFD (a Chinese glyph
+   read back through the wrong code page) is invalid JSON. The row was skipped
+   silently, so a turn that answered with 422 output tokens reached the room as
+   an empty message, and "the model said nothing" was the reported cause. */
+
+test('an unparseable row is counted while a good final row still answers', () => {
+  const raw = '{"type":"final","text":"截断"TheRESTOfTheLine\n'
+    + JSON.stringify({ type: 'final', text: '完整' });
+  const r = parseNdjson(raw);
+  assert.equal(r.text, '完整');
+  assert.equal(r.malformed, 1);
+  assert.match(r.firstMalformed, /截断/);
+});
+
+test('a stream whose only final row is broken reports malformed, not silence', () => {
+  const raw = '{"type":"final","sessionId":"s1","text":"已读\nThe answer was here but the row never closed';
+  const r = parseNdjson(raw);
+  assert.equal(r.text, '');
+  assert.equal(r.malformed, 1);
+  assert.ok(r.firstMalformed.length > 0, 'the first broken row must be kept for the error message');
+});
+
+test('a clean stream reports no malformed rows', () => {
+  const raw = ndjson([
+    { type: 'session', sessionId: 's1' },
+    { type: 'final', text: 'ok' },
+  ]);
+  assert.equal(parseNdjson(raw).malformed, 0);
+  assert.equal(parseNdjson(raw).firstMalformed, '');
+});

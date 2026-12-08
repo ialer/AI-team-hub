@@ -9,6 +9,7 @@
  *   {sessionId}  the agent's persisted session id ('' when unknown)
  */
 import { spawn } from 'node:child_process';
+import fs from 'node:fs';
 import { registerAdapter } from './index.mjs';
 import { withShim } from './shim.mjs';
 
@@ -39,7 +40,8 @@ export function sessionArgs(flagTemplate, sessionId) {
   if (Array.isArray(flagTemplate)) return flagTemplate.map(fill1);
   return fill1(flagTemplate).split(/\s+/).filter(Boolean);
 }
-function runProcess(command, args, { timeoutMs = 180000, cwd, env } = {}) {  return new Promise((resolve) => {
+function runProcess(command, args, { timeoutMs = 180000, cwd, env, dumpPath } = {}) {
+  return new Promise((resolve) => {
     // stdin is a closed pipe, not 'ignore'.
     //
     // Measured 2026-12-09: the same invocation produced a full answer when run
@@ -49,6 +51,18 @@ function runProcess(command, args, { timeoutMs = 180000, cwd, env } = {}) {  ret
     // with no content emitted (outputTokens 3378, text length 0).
     const child = spawn(command, args, { cwd, env: { ...process.env, ...env }, stdio: ['pipe', 'pipe', 'pipe'] });
     try { child.stdin.end(); } catch { /* already gone */ }
+
+    // Decode at the stream level, not per chunk.
+    //
+    // Measured 2026-12-09: `stdout += chunk` calls Buffer#toString on every
+    // chunk, and a chunk boundary that lands inside a 3-byte UTF-8 character
+    // replaces that character with U+FFFD. A 150 KB Chinese answer split across
+    // three 64 KB reads came back with three replacement characters — and a
+    // truncated JSON row is dropped whole by the parser, which is how a real
+    // answer can arrive as nothing. setEncoding installs a StringDecoder that
+    // keeps the partial character until the next chunk completes it.
+    child.stdout.setEncoding('utf8');
+    child.stderr.setEncoding('utf8');
     let stdout = '';
     let stderr = '';
     const timer = setTimeout(() => {
@@ -59,13 +73,31 @@ function runProcess(command, args, { timeoutMs = 180000, cwd, env } = {}) {  ret
     child.stderr.on('data', (d) => { stderr += d; });
     child.on('error', (e) => {
       clearTimeout(timer);
+      if (dumpPath) dump(dumpPath, stdout, stderr);
       resolve({ code: -1, stdout, stderr: stderr + String(e.message) });
     });
     child.on('close', (code) => {
       clearTimeout(timer);
+      if (dumpPath) dump(dumpPath, stdout, stderr);
       resolve({ code, stdout, stderr });
     });
   });
+}
+
+/**
+ * Keep the raw stream of one turn on disk.
+ *
+ * Measured 2026-12-09: a wake that answered in 12 s from a terminal came back
+ * with an empty reply through the connector, and every theory about why cost a
+ * round trip because the evidence was gone by the time it was looked at — the
+ * text is rebuilt per wake, so "the last one" is already the next one. Writing
+ * the exact bytes down makes the next such question answerable.
+ */
+function dump(base, stdout, stderr) {
+  try {
+    fs.writeFileSync(base + '.out', stdout, 'utf8');
+    fs.writeFileSync(base + '.err', stderr, 'utf8');
+  } catch { /* a dump that fails must not fail the turn */ }
 }
 
 /** Extract a value from text using a user-supplied regex (first capture group). */
@@ -100,6 +132,15 @@ export function parseNdjson(raw, {
   let text = '';
   let sessionId = '';
   let error = '';
+  // Rows that looked like JSON and were not.
+  //
+  // Measured 2026-12-09: a final row carrying a corrupted character (U+FFFD
+  // standing in for a Chinese glyph) fails JSON.parse and used to be dropped
+  // without a word. The turn looked like "the model produced nothing" while the
+  // model had answered — 422 output tokens, an empty message. A stream is only
+  // trustworthy if the rows that did not survive are counted.
+  let malformed = 0;
+  let firstMalformed = '';
   // Token usage the driver reports for this turn. The connector accumulates it
   // into a per-agent counter so the hub can say "this conversation is getting
   // long" long before it falls over.
@@ -125,7 +166,11 @@ export function parseNdjson(raw, {
     const s = line.trim();
     if (!s.startsWith('{')) continue;
     let o;
-    try { o = JSON.parse(s); } catch { continue; }
+    try { o = JSON.parse(s); } catch {
+      malformed++;
+      if (!firstMalformed) firstMalformed = s.slice(0, 200);
+      continue;
+    }
     if (REASONING_TYPES.has(o.type) || o.reasoning === true) continue;
     if (o.type === 'session' && o.sessionId) sessionId = o.sessionId;
     if (o.type === finalType || o.type === 'final') {
@@ -150,7 +195,7 @@ export function parseNdjson(raw, {
     if ((o.type === finalType || o.type === 'result') && o[textField]) text = o[textField];
     if (o[sessionField] && !sessionId) sessionId = o[sessionField];
   }
-  return { text, sessionId, error, usage: sawUsage ? { inputTokens, outputTokens, totalTokens } : null };
+  return { text, sessionId, error, usage: sawUsage ? { inputTokens, outputTokens, totalTokens } : null, malformed, firstMalformed };
 }
 
 /* ── cli-once ─────────────────────────────────────────── */
@@ -216,9 +261,17 @@ export const cliJson = {
       // one channel that keeps newlines intact.
       env: fillEnv(config.env, vars),
       cwd: config.cwd,
+      // Where the raw event stream for this turn goes, when the caller wants
+      // to be able to look at it later. Absent for one-shot callers.
+      dumpPath: config.dumpPath,
     });
     const parsed = parseNdjson(r.stdout, config.fields || {});
     if (parsed.error) throw new Error(parsed.error.slice(0, 500));
+    // An answer that was in the stream but did not survive parsing must not be
+    // reported as "the agent said nothing".
+    if (!parsed.text && parsed.malformed) {
+      throw new Error(parsed.malformed + ' row(s) of the event stream were not valid JSON, so the reply could not be read. First one: ' + parsed.firstMalformed);
+    }
     if (r.code !== 0 && !parsed.text) {
       throw new Error((r.stderr || `exit ${r.code}`).trim().slice(0, 500));
     }

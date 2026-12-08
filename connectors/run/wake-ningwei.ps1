@@ -35,6 +35,17 @@ if (-not $Text) {
 
 $ErrorActionPreference = 'Stop'
 
+# Write this script's own stdout as UTF-8, explicitly.
+#
+# Measured 2026-12-09: with the child read as UTF-8 but this stream still on the
+# console code page, the answer arrived at the connector as GBK bytes and was
+# decoded as UTF-8 into replacement characters — 646 characters of rubble that
+# still parsed as JSON, so it shipped. The old behaviour was worse but subtler:
+# GBK decoding UTF-8 and then re-encoding it is byte-identical, so a short reply
+# survived the round trip and a long one did not, wherever a byte pair happened
+# to be undecodable in GBK. One wrong code page hid behind another.
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+
 $exe = 'D:\ai\DeepSeek Harness\DeepSeek Harness.exe'
 $bin = 'D:\ai\DeepSeek Harness\resources\app\dsh\node_modules\@deepseek-ai\dsh\lib\bin.js'
 $lockDir = Join-Path $env:USERPROFILE '.ath\wake-locks'
@@ -52,6 +63,18 @@ function Invoke-Dsh([string[]]$ArgList) {
   foreach ($a in $ArgList) { $psi.ArgumentList.Add($a) }
   $psi.RedirectStandardOutput = $true
   $psi.RedirectStandardError = $true
+  # Read the child's bytes as UTF-8, explicitly.
+  #
+  # Measured 2026-12-09: the same dsh invocation produced a clean JSON stream
+  # when node read its stdout, and a stream with U+FFFD where a Chinese
+  # character should be when this script read it. A broken character inside a
+  # JSON string is fatal to the whole row, so the final row was dropped and the
+  # wake came back empty while using only 422 output tokens -- the model had
+  # answered, the answer just never survived decoding. StandardOutputEncoding
+  # defaults to the console code page, and this script runs without one when the
+  # connector starts it.
+  $psi.StandardOutputEncoding = [Text.UTF8Encoding]::new($false)
+  $psi.StandardErrorEncoding = [Text.UTF8Encoding]::new($false)
   # stdin MUST be redirected and closed.
   #
   # Measured 2026-12-09: the same dsh invocation finished in 4.7 s when run

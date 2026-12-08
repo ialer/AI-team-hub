@@ -461,9 +461,41 @@ async function main() {
   }
 
   /* ── one wake → one reply ───────────────────────────── */
+  /**
+   * Keep the newest N turn streams, drop the rest.
+   *
+   * A dump is only useful for the turn that just went wrong, and a connector
+   * that runs for weeks would otherwise grow a directory of them forever.
+   */
+  function trimDumps(dir, keep = 40) {
+    try {
+      const names = fs.readdirSync(dir).filter((n) => n.endsWith('.out'));
+      if (names.length <= keep) return;
+      const stamped = names
+        .map((n) => ({ n, m: fs.statSync(path.join(dir, n)).mtimeMs }))
+        .sort((a, b) => a.m - b.m);
+      for (const { n } of stamped.slice(0, stamped.length - keep)) {
+        const base = path.join(dir, n.slice(0, -'.out'.length));
+        for (const ext of ['.out', '.err']) {
+          try { fs.unlinkSync(base + ext); } catch { /* another turn may hold it */ }
+        }
+      }
+    } catch { /* a full dump directory is not a reason to fail a turn */ }
+  }
+
   async function handleWake(ev, meta = {}) {
     const started = Date.now();
     log(`wake #${ev.msgId} from ${ev.from}: ${String(ev.text || '').slice(0, 60)}`);
+    // Where this turn's raw stream can be found afterwards. Best effort: a
+    // connector that cannot write a dump still answers.
+    let dumpDir = '';
+    try {
+      dumpDir = path.join(os.homedir(), '.ath', 'dumps');
+      fs.mkdirSync(dumpDir, { recursive: true });
+      trimDumps(dumpDir);
+    } catch {
+      dumpDir = '';
+    }
     try {
       const contractPrefix = contract
         ? `【团队契约 v${contract.version}】\n${contract.text}\n\n`
@@ -537,6 +569,13 @@ async function main() {
         // agent's session store with it and reset its memory.
         ...(driverConfig.cwd || !worktreePath ? {} : { cwd: worktreePath }),
         ...(driverTimeout > 0 ? { timeoutMs: driverTimeout } : {}),
+        // Keep the exact bytes of this turn on disk.
+        //
+        // Measured 2026-12-09: a message answered in 12 s from a terminal came
+        // back empty through this connector, and every hypothesis about why
+        // needed a new round trip because wakeText is rebuilt per message — the
+        // evidence of the failed turn was already overwritten by the next one.
+        ...(dumpDir ? { dumpPath: path.join(dumpDir, 'wake-' + ev.msgId) } : {}),
       };
 
       // Images go before the question: an agent that reads "what is wrong in
@@ -569,7 +608,10 @@ async function main() {
         const leanText = speakerNote + pictures
           + '【你在 ATH 中，这是聊天。直接回答，不要搜索代码库。】\n\n'
           + ev.text;
-        result = await driver.wake({ text: leanText, sessionId: '', config: wakeConfig });
+        const leanConfig = wakeConfig.dumpPath
+          ? { ...wakeConfig, dumpPath: wakeConfig.dumpPath + '-lean' }
+          : wakeConfig;
+        result = await driver.wake({ text: leanText, sessionId: '', config: leanConfig });
         log('lean retry #' + ev.msgId + ': ' + String(result.text || '').length + ' chars (full was ' + wakeText.length + ')');
 
         if (!String(result.text || '').trim()) {
