@@ -40,7 +40,7 @@ export function normalizeArtifacts(list) {
 }
 
 export class Hub {
-  constructor({ config, log, messages, registry, sse, wakeQueue, dialogs, contract = null, tasks = null }) {
+  constructor({ config, log, messages, registry, sse, wakeQueue, dialogs, contract = null, tasks = null, sessions = null }) {
     this.config = config;
     this.log = log;
     this.messages = messages;
@@ -52,6 +52,10 @@ export class Hub {
     // Optional: a hub without a task store still works, it just cannot settle
     // waits. Tests build one; the server always passes one.
     this.tasks = tasks;
+    // Optional too. Without it every wake resolves to the agent's one session,
+    // which is exactly the pre-2026-12-09 behaviour — useful for tests that do
+    // not care, and harmless in production because the server always passes it.
+    this.sessions = sessions;
 
     this.resolveMentions = createMentionResolver(config.agents);
     this.inFlight = new Map(); // agentId -> { msgId, startedAt, timer }
@@ -149,13 +153,19 @@ export class Hub {
   /** An agent posts a reply (connector path). */
   reply({ agentId, msgId, text, sessionId, sessionTokens, artifacts = [] }) {
     if (!this.registry.get(agentId)) throw new Error(`unknown agent ${agentId}`);
-    if (sessionId || sessionTokens) this.registry.markSeen(agentId, { online: true, sessionId, sessionTokens });
+    const source = this.messages.find(msgId);
+    const scope = this.scopeFor(source);
+
+    // Store the id against the scope that produced it. 'main' also updates
+    // presence, because that is what /api/agent/self and hello report.
+    if (this.sessions && sessionId) {
+      this.sessions.set(agentId, scope, sessionId, { tokens: sessionTokens });
+    }
+    if (scope === 'main' && (sessionId || sessionTokens)) {
+      this.registry.markSeen(agentId, { online: true, sessionId, sessionTokens });
+    }
 
     this.clearInFlight(agentId, 'replied');
-
-    // Reply belongs to the room of the message that woke us; fall back to the
-    // agent's most recent room, then the default room.
-    const source = this.messages.find(msgId);
     const room = source ? source.room : this.notificationRoom(agentId);
 
     const message = this.messages.append({
@@ -453,6 +463,28 @@ export class Hub {
    * `fullText` keeps the original for anyone who wants the wider picture, and
    * a single-mention message is delivered exactly as before.
    */
+  /**
+   * Which conversation this turn belongs to.
+   *
+   * 'main' is the operator's thread with this agent. A task gets its own, so a
+   * task wake and an operator message never fight over one dsh session — that
+   * fight is what made ningwei look unresponsive on 2026-12-09.
+   */
+  scopeFor(message) {
+    return message && message.taskId ? `task:${message.taskId}` : 'main';
+  }
+
+  /** The session id this agent should resume for this scope, or null to start one. */
+  sessionForScope(agent, scope) {
+    if (this.sessions) {
+      const sid = this.sessions.get(agent.id, scope);
+      if (sid) return sid;
+    }
+    // 'main' falls back to presence, which is what connectors report on hello.
+    if (scope === 'main') return this.registry.sessionFor(agent.id);
+    return null;
+  }
+
   buildWakePayload(agent, message) {
     const context = this.contextFor(message);
     const mentions = message.mentions || [];
@@ -484,7 +516,9 @@ export class Hub {
       // inside ATH because it probed for a local client instead of reading the
       // channel it was speaking on.
       channel: 'ath',
-      sessionId: this.registry.sessionFor(agent.id),
+      // Scoped: a task thread must not resume the operator's conversation.
+      sessionScope: this.scopeFor(message),
+      sessionId: this.sessionForScope(agent, this.scopeFor(message)),
       context: context.map((m) => ({
         id: m.id,
         from: m.from,

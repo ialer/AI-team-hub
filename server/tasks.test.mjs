@@ -202,6 +202,7 @@ function makeHub() {
       publicView: () => ({}),
       list: () => ROSTER,
       sessionFor: () => null,
+      markSeen: () => {},
     },
     sse: { broadcast() {} },
     wakeQueue: { push() {}, clear() {} },
@@ -371,4 +372,66 @@ test('a fresh task is not flagged', () => {
   tasks.staleHours = 24;
   const t = tasks.create({ title: 'new', waitingOn: 'ningyao' });
   assert.doesNotMatch(tasks.meta(tasks.get(t.id)), /已停/);
+});
+
+/* ── the wake resolves to the right conversation ──────
+   A task thread and the operator thread must never resume the same session. */
+
+import { SessionStore } from './sessions.mjs';
+
+test('a task wake and an operator wake resolve to different sessions', () => {
+  const { hub, delivered, messages } = makeHub();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ath-sess-'));
+  hub.sessions = new SessionStore({ dataDir: dir });
+  hub.sessions.set('yy', 'main', 'session-main');
+  hub.sessions.set('yy', 'task:T1', 'session-task');
+
+  // Operator thread: no taskId.
+  const plain = messages.append({ room: 'team', from: 'human', text: '@yy hi', mentions: ['yy'] });
+  hub.clearInFlight('yy', 'test');
+  hub.wake(plain);
+  const p1 = delivered.find((d) => d.id === 'yy').payload;
+  assert.equal(p1.sessionScope, 'main');
+  assert.equal(p1.sessionId, 'session-main');
+
+  // Task thread.
+  const inTask = messages.append({ room: 'team', from: 'human', text: '@yy task', mentions: ['yy'], taskId: 'T1' });
+  hub.clearInFlight('yy', 'test');
+  delivered.length = 0;
+  hub.wake(inTask);
+  const p2 = delivered.find((d) => d.id === 'yy').payload;
+  assert.equal(p2.sessionScope, 'task:T1');
+  assert.equal(p2.sessionId, 'session-task');
+  assert.notEqual(p1.sessionId, p2.sessionId);
+});
+
+test('a scope with no session asks for a fresh conversation', () => {
+  const { hub, delivered, messages } = makeHub();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ath-sess-'));
+  hub.sessions = new SessionStore({ dataDir: dir });
+  const m = messages.append({ room: 'team', from: 'human', text: '@yy new task', mentions: ['yy'], taskId: 'T9' });
+  hub.clearInFlight('yy', 'test');
+  hub.wake(m);
+  const payload = delivered.find((d) => d.id === 'yy').payload;
+  assert.equal(payload.sessionId, null, 'null tells the connector to start one');
+});
+
+test('a reply stores its session against the scope it answered', () => {
+  const { hub, messages, tasks } = makeHub();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ath-sess-'));
+  hub.sessions = new SessionStore({ dataDir: dir });
+  const task = tasks.create({ title: 'T4' });
+  const ask = messages.append({ room: 'team', from: 'human', text: '@ningyao go', mentions: ['ningyao'], taskId: task.id });
+  hub.reply({ agentId: 'ningyao', msgId: ask.id, text: 'ok', sessionId: 'session-task-reply' });
+  assert.equal(hub.sessions.get('ningyao', 'task:' + task.id), 'session-task-reply');
+  assert.equal(hub.sessions.get('ningyao', 'main'), null, 'a task reply must not touch main');
+});
+
+test('an operator reply updates main, not a task', () => {
+  const { hub, messages } = makeHub();
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'ath-sess-'));
+  hub.sessions = new SessionStore({ dataDir: dir });
+  const ask = messages.append({ room: 'team', from: 'human', text: '@ningyao hello', mentions: ['ningyao'] });
+  hub.reply({ agentId: 'ningyao', msgId: ask.id, text: 'hi', sessionId: 'session-main-reply' });
+  assert.equal(hub.sessions.get('ningyao', 'main'), 'session-main-reply');
 });

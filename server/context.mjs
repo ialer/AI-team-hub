@@ -5,6 +5,7 @@
 import { loadConfig } from './config.mjs';
 import { MessageLog, JsonStore } from './store.mjs';
 import { AgentRegistry } from './registry.mjs';
+import { SessionStore } from './sessions.mjs';
 import { SseHub, WakeQueue } from './transport.mjs';
 import { Hub } from './hub.mjs';
 import { createSurfaces } from './surfaces.mjs';
@@ -24,7 +25,9 @@ export function createContext() {
   const config = loadConfig();
   const log = createLogger(config);
   const messages = new MessageLog(config.dataDir);
-  const sessions = new JsonStore(config.dataDir, 'sessions.json');
+  // Sessions are keyed by (agent, scope) — see server/sessions.mjs for why one
+  // id per agent was not enough.
+  const sessions = new SessionStore({ dataDir: config.dataDir, log });
   const dialogs = new JsonStore(config.dataDir, 'dialogs.json');
   const tokenStore = new TokenStore(new JsonStore(config.dataDir, 'tokens.json', {}, { mode: 0o600 }));
   // Migrate an already-deployed tokens.json to 0600 even if no write happens.
@@ -33,9 +36,10 @@ export function createContext() {
   const sse = new SseHub({ keepAliveMs: config.sseKeepAliveMs });
   const wakeQueue = new WakeQueue();
 
-  // Rehydrate persisted session ids so restarts keep conversation continuity.
+  // Rehydrate the operator's conversation so restarts keep its continuity.
+  // Task threads are re-read on demand; only 'main' needs to be in presence.
   for (const agent of config.agents) {
-    const sid = sessions.get(agent.id, null);
+    const sid = sessions.get(agent.id, 'main');
     if (sid) registry.markSeen(agent.id, { online: false, sessionId: sid });
   }
 
@@ -53,7 +57,7 @@ export function createContext() {
   // and what it is waiting for. One store serves both sides — the panel lists
   // and edits tasks, the hub reads them to know who is blocked on whom.
   const tasks = new TaskStore({ dataDir: config.dataDir, log });
-  const hub = new Hub({ config, log, messages, registry, sse, wakeQueue, dialogs, contract, tasks });
+  const hub = new Hub({ config, log, messages, registry, sse, wakeQueue, dialogs, contract, tasks, sessions });
   const surfaces = createSurfaces({ dataDir: config.dataDir, log, taskStore: tasks });
   const storage = createStorage({ dataDir: config.dataDir, storage: config.storage, log });
 
@@ -66,7 +70,7 @@ export function createContext() {
   for (const a of joinedAgents) {
     try {
       registry.addAgent({ ...a, source: 'join' });
-      const sid = sessions.get(a.id, null);
+      const sid = sessions.get(a.id, 'main');
       if (sid) registry.markSeen(a.id, { online: false, sessionId: sid });
     } catch (e) {
       log.line(`skipped bad joined agent ${a && a.id}: ${e.message}`);

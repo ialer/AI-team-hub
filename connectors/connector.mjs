@@ -507,11 +507,23 @@ async function main() {
           + '\n\n'
         : '';
 
+      // The hub decides which conversation this turn belongs to and sends the
+      // id for that scope. The connector does not keep one of its own: a single
+      // shared variable here is what let a task wake and an operator message
+      // fight over the same dsh session on 2026-12-09.
+      //
+      // `ev.sessionId === null` means "this scope has no session yet, start
+      // one". `undefined` (an older hub) falls back to the configured id so a
+      // rolling upgrade does not reset everyone's conversation.
+      const scopedSessionId = ev.sessionId === null
+        ? ''
+        : (ev.sessionId || (ev.sessionScope && ev.sessionScope !== 'main' ? '' : sessionId));
+
       const result = await driver.wake({
         // Images go before the question: an agent that reads "what is wrong in
         // this screenshot" before learning there is a screenshot answers blind.
         text: contractPrefix + channelNote + taskNote + history + speakerNote + pictures + ev.text,
-        sessionId: ev.sessionId || sessionId,
+        sessionId: scopedSessionId,
         // An operator who pinned a cwd means it. The worktree is the default,
         // not an override: silently moving a working directory would move the
         // agent's session store with it and reset its memory.
@@ -521,13 +533,23 @@ async function main() {
           ...(driverTimeout > 0 ? { timeoutMs: driverTimeout } : {}),
         },
       });
-      if (result.sessionId) sessionId = result.sessionId;
+      // Only the operator's own thread updates the local fallback. A task
+      // thread's id is the hub's business; remembering it here is how one
+      // conversation ends up resuming another.
+      const isMainScope = !ev.sessionScope || ev.sessionScope === 'main';
+      if (result.sessionId && isMainScope) sessionId = result.sessionId;
       addUsage(result.usage);
 
       await api('/api/agent/reply', {
         method: 'POST',
         headers: { ...auth, 'Content-Type': 'application/json' },
-        body: JSON.stringify({ msgId: ev.msgId, text: result.text, sessionId, sessionTokens: usage.total }),
+        body: JSON.stringify({
+          msgId: ev.msgId,
+          text: result.text,
+          // Report the id dsh actually used, whichever scope it was.
+          sessionId: result.sessionId || scopedSessionId || undefined,
+          sessionTokens: isMainScope ? usage.total : undefined,
+        }),
       });
       log(`reply #${ev.msgId} sent (${String(result.text || '').length} chars, ${Date.now() - started}ms)`);
     } catch (e) {
@@ -538,7 +560,7 @@ async function main() {
         body: JSON.stringify({
           msgId: ev.msgId,
           text: `⚠️ 处理失败：${String(e.message).slice(0, 300)}`,
-          sessionId,
+          sessionId: scopedSessionId || undefined,
         }),
       }).catch(() => { /* the hub already knows */ });
     }

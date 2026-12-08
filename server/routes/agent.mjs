@@ -30,6 +30,35 @@ export function createAgentRoutes(ctx) {
       return true;
     }
 
+    /* POST /api/agent/session/reset — drop a session binding.
+       Without this, rotating a conversation means stopping the connector,
+       shelling into the host, deleting entries from data/sessions.json,
+       restarting the hub and starting the connector again. Measured
+       2026-12-09: ningyao's session file reached 1.9 MB and one reply took
+       122 s; the recovery procedure was longer than the problem.
+       An agent may only reset its own sessions. `scope` defaults to 'main';
+       pass "task:<id>" to drop just that thread. */
+    if (p === '/api/agent/session/reset' && req.method === 'POST') {
+      let agent;
+      try { agent = authenticateAgent(registry, url, req); }
+      catch (e) { sendJson(res, e.status || 401, { error: 'agent token required' }); return true; }
+      const body = (await readBody(req)) || {};
+      const scope = String(body.scope || 'main');
+      const dropped = sessions.reset(agent.id, scope);
+      log.line(`session reset ${agent.id} [${scope}] ${dropped ? 'dropped ' + dropped : 'nothing to drop'}`);
+      sendJson(res, 200, { ok: true, agent: agent.id, scope, dropped });
+      return true;
+    }
+
+    /* GET /api/agent/sessions — every thread this agent currently holds. */
+    if (p === '/api/agent/sessions' && req.method === 'GET') {
+      let agent;
+      try { agent = authenticateAgent(registry, url, req); }
+      catch (e) { sendJson(res, e.status || 401, { error: 'agent token required' }); return true; }
+      sendJson(res, 200, { agent: agent.id, sessions: sessions.list(agent.id) });
+      return true;
+    }
+
     if (p === '/api/agent/reply' && req.method === 'POST') {
       const body = await readBody(req);
       const agent = authenticateAgent(registry, new URL(req.url, 'http://x'), req);

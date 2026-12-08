@@ -127,6 +127,13 @@ export function buildManifest(config) {
 
     // Features whose contract is not visible from an endpoint alone. A client
     // that only reads `endpoints` would never learn these exist.
+    sessions: {
+      store: 'data/sessions.json',
+      key: 'one session per (agent, scope); scope is "main" or "task:<taskId>"',
+      why: 'a task wake and an operator message must not fight over one conversation',
+      endpoints: ['GET /api/agent/sessions', 'POST /api/agent/session/reset'],
+      explained: 'docs/SESSIONS.md',
+    },
     tasks: {
       store: 'data/tasks.json',
       states: 'submitted / working / input-required / completed / failed / canceled / rejected',
