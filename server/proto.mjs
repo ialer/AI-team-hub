@@ -63,6 +63,11 @@ export function buildManifest(config) {
       replyTo: true,
       contract: true,
       contractRules: true,
+      // The mechanically decidable part of the contract runs before a reply is
+      // stored, and its warnings come back on the agent's next wake.
+      replyRules: true,
+      replyFeedback: true,
+      persona: true,
       surfaces: true,
       dialogs: true,
       discussions: true,
