@@ -40,7 +40,7 @@ export function normalizeArtifacts(list) {
 }
 
 export class Hub {
-  constructor({ config, log, messages, registry, sse, wakeQueue, dialogs, contract = null, tasks = null, sessions = null }) {
+  constructor({ config, log, messages, registry, sse, wakeQueue, dialogs, contract = null, tasks = null, sessions = null, feedback = null }) {
     this.config = config;
     this.log = log;
     this.messages = messages;
@@ -52,6 +52,7 @@ export class Hub {
     // Optional: a hub without a task store still works, it just cannot settle
     // waits. Tests build one; the server always passes one.
     this.tasks = tasks;
+    this.feedback = feedback;
     // Optional too. Without it every wake resolves to the agent's one session,
     // which is exactly the pre-2026-12-09 behaviour — useful for tests that do
     // not care, and harmless in production because the server always passes it.
@@ -495,6 +496,10 @@ export class Hub {
 
   buildWakePayload(agent, message) {
     const context = this.contextFor(message);
+    // Take, do not peek: a warning delivered every turn becomes noise, and the
+    // agent has already seen it once. The queue lives here, not in any one
+    // connector, so a restart or a different client cannot lose it.
+    const feedback = this.feedback ? this.feedback.take(agent.id) : [];
     const mentions = message.mentions || [];
     const segments = isMultiAddress(mentions)
       ? parseSegments(message.text, mentions, this.registry.list())
@@ -531,6 +536,7 @@ export class Hub {
       // Absent, not empty: an empty string would read as "you have no role",
       // which is a different instruction from "nothing declared".
       ...(agent.persona ? { persona: agent.persona } : {}),
+      ...(feedback.length ? { feedback } : {}),
       // Tells the agent where it is. Measured: yy announced "ATH unreachable"
       // inside ATH because it probed for a local client instead of reading the
       // channel it was speaking on.

@@ -21,6 +21,7 @@ import { fileURLToPath } from 'node:url';
 // Register the built-in drivers (shared with the hub's push mode).
 import '../server/adapters/builtin.mjs';
 import { getAdapter, listAdapters } from '../server/adapters/index.mjs';
+import { formatFeedback } from '../server/feedback.mjs';
 
 const HERE = path.dirname(fileURLToPath(import.meta.url));
 
@@ -568,7 +569,8 @@ async function main() {
         ? ''
         : (ev.sessionId || (ev.sessionScope && ev.sessionScope !== 'main' ? '' : sessionId));
 
-      const wakeText = contractPrefix + personaNote + channelNote + taskNote + history + speakerNote + pictures + ev.text;
+      const feedbackNote = formatFeedback(ev.feedback);
+      const wakeText = contractPrefix + personaNote + channelNote + feedbackNote + taskNote + history + speakerNote + pictures + ev.text;
 
       // What this turn was asked, on disk, keyed by message id.
       //
@@ -593,6 +595,7 @@ async function main() {
             textHead: body.slice(0, 60),
             text: body,
             fullText: full || null,
+            feedback: ev.feedback || null,
             promptLen: wakeText.length,
           }, null, 2), 'utf8');
         } catch { /* a dump that fails must not fail the turn */ }

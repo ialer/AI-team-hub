@@ -5,7 +5,7 @@ import { noteSessionLevel } from '../session-guard.mjs';
 import { checkReply } from '../reply-check.mjs';
 
 export function createAgentRoutes(ctx) {
-  const { config, hub, registry, sse, wakeQueue, sessions, log, contract } = ctx;
+  const { config, hub, registry, sse, wakeQueue, sessions, log, contract, feedback } = ctx;
   return async function agentRoutes(req, res, url, p) {
     if (p === '/api/agent/poll' && req.method === 'GET') {
       const agent = authenticateAgent(registry, url, req);
@@ -112,6 +112,11 @@ export function createAgentRoutes(ctx) {
         // of pasting it into prose.
         artifacts: Array.isArray(body.artifacts) ? body.artifacts : [],
       });
+      // Queue the warning for this agent's NEXT wake. It is not re-sent to the
+      // current turn (that would produce a second reply) and it does not live in
+      // the connector — the hub owns it, so a restart or another client cannot
+      // lose it.
+      if (checked.warnings.length && feedback) feedback.put(agent.id, checked.warnings);
       if (body.sessionId) sessions.set(agent.id, body.sessionId);
       // Reply goes out first; the note is a side effect that must not delay it.
       if (body.sessionTokens) noteSessionLevel(ctx, agent.id, body.sessionTokens);

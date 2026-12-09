@@ -15,6 +15,7 @@ import { DiscussionManager } from './discussions.mjs';
 import { InviteStore } from './invites.mjs';
 import { TokenStore } from './token-store.mjs';
 import { TaskStore } from './tasks.mjs';
+import { FeedbackStore } from './feedback.mjs';
 import { createLogger } from './http.mjs';
 import fs from 'node:fs';
 import crypto from 'node:crypto';
@@ -57,7 +58,8 @@ export function createContext() {
   // and what it is waiting for. One store serves both sides — the panel lists
   // and edits tasks, the hub reads them to know who is blocked on whom.
   const tasks = new TaskStore({ dataDir: config.dataDir, log });
-  const hub = new Hub({ config, log, messages, registry, sse, wakeQueue, dialogs, contract, tasks, sessions });
+  const feedback = new FeedbackStore({ dataDir: config.dataDir, log });
+  const hub = new Hub({ config, log, messages, registry, sse, wakeQueue, dialogs, contract, tasks, sessions, feedback });
   const surfaces = createSurfaces({ dataDir: config.dataDir, log, taskStore: tasks });
   const storage = createStorage({ dataDir: config.dataDir, storage: config.storage, log });
 
@@ -149,7 +151,7 @@ export function createContext() {
 
   return {
     config, log, messages, sessions, dialogs, registry, sse, wakeQueue,
-    hub, surfaces, storage, invites, discussions, contract, tasks, persistJoined, persistOverrides, tokenStore,
+    hub, surfaces, storage, invites, discussions, contract, tasks, feedback, persistJoined, persistOverrides, tokenStore,
     removeAgent, restoreAgent, deletedIds: () => [...tombstoned],
   };
 }
