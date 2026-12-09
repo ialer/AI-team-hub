@@ -1,5 +1,5 @@
 ---
-version: 2026.11.26-2
+version: 2026.12.09-1
 rules:
   - id: reply-must-mention
     scope: all
@@ -29,6 +29,18 @@ rules:
     scope: all
     statement: 每次连接同步契约并回执，版本落后时不要无视，按契约面板提示处理
     check: api
+  - id: reply-depth-needs-mention
+    scope: all
+    statement: 回复深度超过 3 时，「回复」按钮不再唤醒对方，必须显式 @ 收件人；hub 会自动补，但补了要当成自己的责任
+    check: auto
+    predicate: reply-depth-needs-mention
+    action: fix
+  - id: reply-length
+    scope: all
+    statement: 单条聊天回复不超过 1500 字；更长的内容写工作台，聊天里只报结论、判据和链接
+    check: auto
+    predicate: reply-length
+    action: warn
 ---
 # 团队契约
 

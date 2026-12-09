@@ -2,6 +2,7 @@ import { sendJson, readBody, authenticateAgent } from '../http.mjs';
 import { nameFor } from '../worktree/index.mjs';
 import { PROTO } from '../proto.mjs';
 import { noteSessionLevel } from '../session-guard.mjs';
+import { checkReply } from '../reply-check.mjs';
 
 export function createAgentRoutes(ctx) {
   const { config, hub, registry, sse, wakeQueue, sessions, log, contract } = ctx;
@@ -89,10 +90,22 @@ export function createAgentRoutes(ctx) {
     if (p === '/api/agent/reply' && req.method === 'POST') {
       const body = await readBody(req);
       const agent = authenticateAgent(registry, new URL(req.url, 'http://x'), req);
+      // The contract's mechanically decidable rules, applied before the message
+      // is stored. See server/reply-check.mjs for what it will and will not
+      // judge, and why nothing here rejects yet.
+      const source = body.msgId ? hub.messages.find(body.msgId) : null;
+      const checked = checkReply({
+        text: body.text,
+        source,
+        depth: body.msgId ? hub.replyDepth({ replyTo: body.msgId }) : 0,
+        limit: config.maxReplyWakeDepth ?? 3,
+        maxChars: config.maxReplyChars || undefined,
+        agents: registry.list(),
+      });
       const message = hub.reply({
         agentId: agent.id,
         msgId: body.msgId,
-        text: body.text,
+        text: checked.text,
         sessionId: body.sessionId,
         sessionTokens: body.sessionTokens,
         // An agent handing over a key, a path or a URL attaches it here instead
@@ -102,7 +115,12 @@ export function createAgentRoutes(ctx) {
       if (body.sessionId) sessions.set(agent.id, body.sessionId);
       // Reply goes out first; the note is a side effect that must not delay it.
       if (body.sessionTokens) noteSessionLevel(ctx, agent.id, body.sessionTokens);
-      sendJson(res, 200, { ok: true, message });
+      sendJson(res, 200, {
+        ok: true,
+        message,
+        ...(checked.fixed ? { fixed: checked.fixed } : {}),
+        ...(checked.warnings.length ? { warnings: checked.warnings } : {}),
+      });
       return true;
     }
 
