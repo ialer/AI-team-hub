@@ -152,7 +152,7 @@ export class Hub {
   }
 
   /** An agent posts a reply (connector path). */
-  reply({ agentId, msgId, text, sessionId, sessionTokens, artifacts = [], sessionScope = null }) {
+  reply({ agentId, msgId, text, sessionId, sessionTokens, artifacts = [], sessionScope = null, noWake = false }) {
     if (!this.registry.get(agentId)) throw new Error(`unknown agent ${agentId}`);
     const source = this.messages.find(msgId);
     // The connector echoes back the scope it was woken for. Falling back to
@@ -189,9 +189,11 @@ export class Hub {
       ...(artifacts && artifacts.length ? { artifacts: normalizeArtifacts(artifacts) } : {}),
       kind: 'chat',
       origin: 'agent',
+      // A failure notice: stored and shown, but it must not wake anyone.
+      ...(noWake ? { noWake: true } : {}),
     });
     this.sse.broadcast('message', message);
-    this.log.line(`reply ${agentId} (${String(text || '').length} chars)`);
+    this.log.line(`reply ${agentId} (${String(text || '').length} chars)${noWake ? ' [noWake]' : ''}`);
     // Let whoever is waiting (a discussion turn) know this agent has spoken.
     this.events.emit('turn', { agentId, message, room });
 
@@ -265,6 +267,9 @@ export class Hub {
   /* ── wake routing ─────────────────────────────────────── */
 
   wake(message) {
+    // A failure notice is visible but never a turn. Measured 2026-12-09:
+    // error replies re-woke their source author 45 times at 25 s intervals.
+    if (message && message.noWake) return new Set();
     // Two agents answering each other with nothing new is not a conversation.
     // Measured 2026-12-03: six consecutive "待命" round-trips inside one task,
     // zero progress, every turn paid for. A human turn resets the count.

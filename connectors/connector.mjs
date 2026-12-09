@@ -692,6 +692,10 @@ async function main() {
           text: `⚠️ 处理失败：${String(e.message).slice(0, 300)}`,
           sessionId: scopedSessionId || undefined,
           sessionScope: ev.sessionScope || 'main',
+          // Visible to the operator, but never a turn: without this the deep
+          // reply rule prepends @ to the notice and it wakes its author back
+          // into the same failure, forever (45 messages, 2026-12-09).
+          noWake: true,
         }),
       }).catch(() => { /* the hub already knows */ });
     }

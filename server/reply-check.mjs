@@ -42,10 +42,18 @@ export function checkReply({
   limit = DEFAULT_DEPTH_LIMIT,
   maxChars = DEFAULT_MAX_CHARS,
   agents = [],
+  noWake = false,
 }) {
   let out = String(text == null ? '' : text);
   let fixed = null;
   const warnings = [];
+
+  // A failure notice (or anything else explicitly marked noWake) must not be
+  // turned into an address. Measured 2026-12-09: a driver error reply went out
+  // as "⚠️ 处理失败…", this rule prepended @ningyao in a deep thread, ningyao
+  // answered, which woke the failed agent again — 45 identical messages at
+  // 25 s intervals until the connector was stopped. A notice is not a turn.
+  if (noWake) return { text: out, fixed: null, warnings: [] };
 
   // 1. Past the depth limit the reply button stops waking the author. Measured
   //    2026-12-09: the hub logged "no implicit wake for ningyao: reply chain 11

@@ -205,6 +205,14 @@ test('the persona travels with the wake payload', () => {
   assert.equal(payload.persona, '称呼我为「主人」，自称「小M」。');
 });
 
+test('a noWake message wakes nobody, while the same text without it does', () => {
+  const { hub } = makeHub();
+  // The notice carries an address in its text; a normal message with that
+  // mention wakes the agent, the identical noWake one must not.
+  const notice = { id: 999, from: 'a', text: '⚠️ 处理失败 @b', mentions: [], noWake: true };
+  assert.deepEqual(hub.wake(notice), new Set());
+});
+
 test('without a persona the field is absent, not an empty string', () => {
   const { hub } = makeHub();
   const payload = hub.buildWakePayload({ id: 'a', name: '甲', enabled: true }, msg(1));

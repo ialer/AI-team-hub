@@ -85,6 +85,15 @@ test('the limit can be raised by config', () => {
   assert.equal(r.warnings[0].limit, 20);
 });
 
+/* ── a failure notice is not a turn ── */
+
+test('noWake skips both the mention fix and the length warning', () => {
+  const r = reply({ text: '⚠️ 处理失败：'.repeat(400), depth: 11, noWake: true });
+  assert.equal(r.fixed, null, 'must not prepend @ — that re-woke the author 45 times');
+  assert.deepEqual(r.warnings, [], 'a notice is not graded as a chat reply');
+  assert.ok(r.text.startsWith('⚠️ 处理失败'), 'text passes through untouched');
+});
+
 /* ── the fixed text is what actually gets stored ── */
 
 test('the prepended @ is what the mentions resolver reads', () => {

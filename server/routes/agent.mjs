@@ -101,6 +101,7 @@ export function createAgentRoutes(ctx) {
         limit: config.maxReplyWakeDepth ?? 3,
         maxChars: config.maxReplyChars || undefined,
         agents: registry.list(),
+        noWake: body.noWake === true,
       });
       const message = hub.reply({
         agentId: agent.id,
@@ -108,6 +109,8 @@ export function createAgentRoutes(ctx) {
         text: checked.text,
         sessionId: body.sessionId,
         sessionTokens: body.sessionTokens,
+        // A failure notice must stay visible but never start another turn.
+        noWake: body.noWake === true,
         // An agent handing over a key, a path or a URL attaches it here instead
         // of pasting it into prose.
         artifacts: Array.isArray(body.artifacts) ? body.artifacts : [],
