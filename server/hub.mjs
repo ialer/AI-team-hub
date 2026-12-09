@@ -520,6 +520,17 @@ export class Hub {
       // queryable by taskId, but never reached the agent, so every wake looked
       // like an isolated remark.
       taskId: message.taskId || undefined,
+      // A standing role the agent must hold across turns, declared in config.
+      //
+      // Never derived from chat history: an agent with no session of its own
+      // only sees the last few messages, so a persona written into the
+      // transcript disappears the moment the window scrolls past it. Measured
+      // 2026-12-09: a five-rule role held for five turns straight, and the sixth
+      // would have lost it had eight unrelated messages arrived in between.
+      //
+      // Absent, not empty: an empty string would read as "you have no role",
+      // which is a different instruction from "nothing declared".
+      ...(agent.persona ? { persona: agent.persona } : {}),
       // Tells the agent where it is. Measured: yy announced "ATH unreachable"
       // inside ATH because it probed for a local client instead of reading the
       // channel it was speaking on.

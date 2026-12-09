@@ -500,6 +500,13 @@ async function main() {
       const contractPrefix = contract
         ? `【团队契约 v${contract.version}】\n${contract.text}\n\n`
         : '';
+      // The agent's standing role, as declared by the hub. It sits right after
+      // the contract and before everything else, because it outlives the
+      // conversation: history is the last eight messages, a persona is the
+      // whole point of the agent.
+      const personaNote = ev.persona
+        ? `【你的人格设定，长期有效，优先于历史消息】\n${ev.persona}\n\n`
+        : '';
       // The hub's wake timeout wins: a driver allowed to run past it occupies
       // the slot for a turn nobody is waiting for any more.
       const localMs = Number(driverConfig.timeoutMs) || 0;
@@ -561,7 +568,7 @@ async function main() {
         ? ''
         : (ev.sessionId || (ev.sessionScope && ev.sessionScope !== 'main' ? '' : sessionId));
 
-      const wakeText = contractPrefix + channelNote + taskNote + history + speakerNote + pictures + ev.text;
+      const wakeText = contractPrefix + personaNote + channelNote + taskNote + history + speakerNote + pictures + ev.text;
 
       // What this turn was asked, on disk, keyed by message id.
       //

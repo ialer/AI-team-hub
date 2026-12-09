@@ -4,7 +4,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 
-import { parseSegments, isMultiAddress } from './addressing.mjs';
+import { parseSegments, isMultiAddress, addressingHint } from './addressing.mjs';
 
 test('a single mention keeps the whole text (backwards compatible)', () => {
   const segs = parseSegments('@ningxi disk check', ['ningxi']);
@@ -162,4 +162,39 @@ test('KNOWN GAP: a mention inside a fence still splits (owned by the block patch
   const text = '@ningyao @操作者' + NL + NL + fence + NL + '@ningwei' + NL + fence + NL + '请核对。';
   const wei = segmentFor(text, ['ningyao', 'ningwei'], 'ningwei');
   assert.ok(wei, 'documenting current behaviour: the fence does not protect it');
+});
+
+/* ── telling the sender when nobody was woken ──
+   Measured 2026-12-09: "现在几点" went out with no @ and the sender waited a
+   minute for an answer that could never come. The response said nothing. */
+
+test('a message with no address at all warns about the names it mentions', () => {
+  const hints = addressingHint('现在几点了，宁瑶那边还在忙吗', [], ADDRESSEES);
+  const yao = hints.find((h) => h.agentId === 'ningyao');
+  assert.ok(yao, 'the plain name is worth a warning');
+  assert.equal(yao.reason, 'no-at');
+});
+
+test('an @ that sits inside a fence warns as quoted, not as a mention', () => {
+  const fence = '```';
+  const text = '回执：' + NL + fence + NL + '@ningwei 请确认' + NL + fence + NL + '以上。';
+  const hints = addressingHint(text, [], ADDRESSEES);
+  const hit = hints.find((h) => h.agentId === 'ningwei');
+  assert.ok(hit);
+  assert.equal(hit.reason, 'quoted');
+  assert.match(hit.message, /代码块或引用行/);
+});
+
+test('an agent that was actually addressed gets no warning', () => {
+  const hints = addressingHint('@ningwei 你看下', ['ningwei'], ADDRESSEES);
+  assert.deepEqual(hints, []);
+});
+
+test('text that names nobody produces no warnings', () => {
+  assert.deepEqual(addressingHint('今天的进度还行', [], ADDRESSEES), []);
+});
+
+test('a name inside a longer word is not a mention of that agent', () => {
+  // "ningweix" must not be read as ningwei + x.
+  assert.deepEqual(addressingHint('ningweix 是别的东西', [], ADDRESSEES), []);
 });

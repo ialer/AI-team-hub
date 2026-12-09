@@ -1,4 +1,5 @@
 import { sendJson, readBody, authenticateAgent } from '../http.mjs';
+import { addressingHint } from '../addressing.mjs';
 
 export function createHumanRoutes(ctx) {
   const { config, hub, messages, sse, dialogs, registry, discussions, contract, log } = ctx;
@@ -123,7 +124,12 @@ export function createHumanRoutes(ctx) {
         threadId: body.threadId || null,
         replyTo: body.replyTo || null,
       });
-      sendJson(res, 200, { ok: true, message });
+      // A message that reached the room and woke nobody is indistinguishable
+      // from one that did, unless the response says so. Measured 2026-12-09:
+      // "现在几点" went out with no @ and the sender waited a minute for an
+      // answer that was never coming.
+      const warnings = addressingHint(message.text, message.mentions, registry.list());
+      sendJson(res, 200, { ok: true, message, ...(warnings.length ? { warnings } : {}) });
       return true;
     }
 

@@ -30,6 +30,7 @@
     }
   },
   "_comment_agents": "mode=connector → the agent dials in (long-poll or websocket). mode=push → the hub calls out via an adapter. Connector agents get WebSocket push automatically when the runtime has a global WebSocket; set transport: poll in the connector config to force polling.",
+  "_comment_persona": "persona is a standing role sent with every wake, ahead of message history. Use it for anything the agent must still hold after the last eight messages scroll away — a name, a tone, a set of rules. It never overrides the team contract, and it grants no permissions. See docs/PERSONA.md.",
 
   "agents": [
     {
@@ -37,7 +38,8 @@
       "name": "助手",
       "role": "通用助手",
       "color": "#22d3ee",
-      "mode": "connector"
+      "mode": "connector",
+      "persona": "可选。例：称呼我为「主人」，自称「小M」；回话不超过三句；做不到就直说。留空或删掉这一行则不带人格设定。"
     },
     {
       "id": "reviewer",

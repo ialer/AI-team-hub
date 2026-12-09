@@ -87,3 +87,67 @@ export function parseSegments(text, mentions, agents) {
 export function isMultiAddress(mentions) {
   return Array.isArray(mentions) && mentions.length > 1;
 }
+
+const escapeRe = (s) => String(s).replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+
+/**
+ * Say when a message looks like it addressed someone and did not.
+ *
+ * Measured 2026-12-09: someone wrote "现在几点" with no @ and waited a minute for
+ * an answer that was never coming — the message reached the room and woke
+ * nobody, and nothing in the response said so. The reverse case exists too: an
+ * @ inside a code block is masked on purpose, but the person who wrote it still
+ * believes they called that agent.
+ *
+ * Two reasons, kept apart because they are different mistakes:
+ *   quoted  — the text does contain @token, but it sits in a fence or a quote
+ *             line and was deliberately not treated as an address
+ *   no-at   — the name appears as plain prose; nobody was addressed at all
+ *
+ * @returns {{agentId:string, token:string, reason:'quoted'|'no-at', message:string}[]}
+ */
+export function addressingHint(text, mentions, agents) {
+  const raw = String(text == null ? '' : text);
+  const addressed = new Set(Array.isArray(mentions) ? mentions : []);
+  const out = [];
+  const seen = new Set();
+  for (const a of Array.isArray(agents) ? agents : []) {
+    if (!a || !a.id || a.enabled === false) continue;
+    if (addressed.has(a.id)) continue;
+    const tokens = a.name ? [String(a.name), a.id] : [a.id];
+    for (const token of tokens) {
+      const key = a.id + '\u0000' + token;
+      if (seen.has(key)) continue;
+      seen.add(key);
+
+      // Word boundaries only make sense for ASCII tokens. Chinese has no word
+      // separator: "宁瑶那边" is a name followed by a word, and a trailing
+      // boundary test would miss it — which is exactly the case this warning
+      // exists for. So ASCII tokens get strict boundaries, CJK tokens are
+      // matched literally and accept the occasional false positive.
+      const ascii = /^[\x20-\x7E]+$/.test(token);
+      const atRe = ascii
+        ? new RegExp('@' + escapeRe(token) + '(?![A-Za-z0-9_-])', 'i')
+        : new RegExp('@' + escapeRe(token));
+      const bareRe = ascii
+        ? new RegExp('(?<![A-Za-z0-9_.@-])' + escapeRe(token) + '(?![A-Za-z0-9_-])', 'i')
+        : new RegExp(escapeRe(token));
+
+      if (atRe.test(raw)) {
+        out.push({
+          agentId: a.id, token, reason: 'quoted',
+          message: '正文里的 @' + token + ' 在代码块或引用行内，按规则不算提及，本条不会唤醒 ' + token,
+        });
+        break;
+      }
+      if (bareRe.test(raw)) {
+        out.push({
+          agentId: a.id, token, reason: 'no-at',
+          message: '正文提到 ' + token + ' 但没有 @，本条只发给看得见房间的人，不会唤醒 ' + token,
+        });
+        break;
+      }
+    }
+  }
+  return out;
+}

@@ -193,3 +193,20 @@ test('an expired entry stops counting as running after a sweep', () => {
   hub.sweepExpiredInFlight();
   assert.equal(hub.inFlightFor('a'), null);
 });
+
+/* A standing role has to travel with every wake, because an agent without its
+   own session only sees the last few messages. Measured 2026-12-09: a five-rule
+   role survived five turns on the strength of the history window alone. */
+
+test('the persona travels with the wake payload', () => {
+  const { hub } = makeHub();
+  const agent = { id: 'a', name: '甲', enabled: true, mode: 'connector', persona: '称呼我为「主人」，自称「小M」。' };
+  const payload = hub.buildWakePayload(agent, msg(1));
+  assert.equal(payload.persona, '称呼我为「主人」，自称「小M」。');
+});
+
+test('without a persona the field is absent, not an empty string', () => {
+  const { hub } = makeHub();
+  const payload = hub.buildWakePayload({ id: 'a', name: '甲', enabled: true }, msg(1));
+  assert.equal('persona' in payload, false, 'an empty string would read as "you have no role"');
+});
