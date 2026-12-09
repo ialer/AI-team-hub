@@ -89,6 +89,12 @@ export function createContract({ contractFile, dataDir, log }) {
         scope: r.scope ? String(r.scope) : 'all',
         statement: r.statement ? String(r.statement) : '',
         check: r.check ? String(r.check) : 'manual',
+        // What the check does when it fires. Carried through so the panel and an
+        // agent reading /api/contract/rules can see that a rule is enforced
+        // rather than merely stated — "check: auto" without an action would be
+        // half a promise.
+        ...(r.action ? { action: String(r.action) } : {}),
+        ...(r.predicate ? { predicate: String(r.predicate) } : {}),
       }));
     return {
       version: meta.version ? String(meta.version).trim() : 'unversioned',
