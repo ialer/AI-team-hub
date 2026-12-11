@@ -179,8 +179,16 @@ export function createAgentRoutes(ctx) {
     if (p === '/api/agent/hello' && req.method === 'POST') {
       const body = await readBody(req);
       const agent = authenticateAgent(registry, new URL(req.url, 'http://x'), req);
-      if (body.sessionId || body.sessionTokens) {
-        registry.markSeen(agent.id, { online: true, sessionId: body.sessionId, sessionTokens: body.sessionTokens });
+      if (body.sessionId || body.sessionTokens || body.connector) {
+        registry.markSeen(agent.id, {
+          online: true,
+          sessionId: body.sessionId,
+          sessionTokens: body.sessionTokens,
+          // Which build the connecting process runs. A connector holds the code
+          // it started with, so this is how a stale process becomes visible
+          // instead of requiring an SSH session per audit.
+          connector: body.connector,
+        });
         if (body.sessionId) sessions.set(agent.id, body.sessionId);
       }
       sendJson(res, 200, {

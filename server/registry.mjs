@@ -97,6 +97,9 @@ export class AgentRegistry {
         source: a.source,
         online,
         lastSeen: p.lastSeen || null,
+        // Null means the connector never reported one (older build). The panel
+        // can then say "version unknown" instead of implying it is current.
+        connector: p.connector || null,
       };
     }
     return view;
@@ -158,7 +161,7 @@ export class AgentRegistry {
 
   /* ── presence ─────────────────────────────────────────── */
 
-  markSeen(agentId, { online = true, sessionId, sessionTokens } = {}) {
+  markSeen(agentId, { online = true, sessionId, sessionTokens, connector } = {}) {
     const prev = this.presence.get(agentId) || {};
     const tokens = Number(sessionTokens);
     const next = {
@@ -169,6 +172,17 @@ export class AgentRegistry {
       // How much this conversation has accumulated, as last reported by the
       // connector. Zero means "never reported", not "empty".
       sessionTokens: Number.isFinite(tokens) && tokens > 0 ? tokens : (prev.sessionTokens || 0),
+      // Which code the connector that is talking to us is actually running, and
+      // since when. Measured 2026-12-12: an agent sat on a two-day-old contract
+      // because its process predated the release, and the only way to notice
+      // was to SSH in and compare git hashes by hand.
+      //
+      // Kept across a hello that omits it: the reconnect path sends session data
+      // only, and dropping the version there would make a healthy agent look
+      // unknown after every hub restart.
+      ...(connector && typeof connector === 'object'
+        ? { connector }
+        : (prev.connector ? { connector: prev.connector } : {})),
     };
     this.presence.set(agentId, next);
     if (sessionId) {

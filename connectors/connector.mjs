@@ -252,11 +252,32 @@ async function main() {
     try { return JSON.parse(text); } catch { return {}; }
   };
 
+  /* Which code is this process actually running?
+     A connector keeps the code it started with, so a release does not reach it
+     until someone restarts it. Measured 2026-12-12: an agent sat on a two-day-old
+     contract and the only way to notice was to SSH in and compare git hashes by
+     hand. Reporting the hash and the start time makes that visible from the hub. */
+  const localVersion = (() => {
+    const out = { head: null, startedAt: Date.now() };
+    try {
+      const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
+      const headFile = path.join(root, '.git', 'HEAD');
+      const head = fs.readFileSync(headFile, 'utf8').trim();
+      if (head.startsWith('ref: ')) {
+        out.head = fs.readFileSync(path.join(root, '.git', head.slice(5)), 'utf8').trim().slice(0, 7);
+      } else {
+        out.head = head.slice(0, 7);
+      }
+    } catch { /* not a git checkout, or no permission: leave it null */ }
+    return out;
+  })();
+  log(`code ${localVersion.head || 'unknown version'}`);
+
   /* Announce presence + session so the hub can route and persist it. */
   const hello = await api('/api/agent/hello', {
     method: 'POST',
     headers: { ...auth, 'Content-Type': 'application/json' },
-    body: JSON.stringify({ sessionId, sessionTokens: usage.total }),
+    body: JSON.stringify({ sessionId, sessionTokens: usage.total, connector: localVersion }),
   });
   if (hello.sessionId) sessionId = hello.sessionId;
   if (!worktreePath && hello.worktree) {
