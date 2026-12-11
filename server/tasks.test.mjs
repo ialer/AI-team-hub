@@ -322,13 +322,25 @@ test('a human turn resets the echo count', () => {
   assert.deepEqual(delivered, ['yy'], 'wakes again after the human turn');
 });
 
-test('messages outside a task are never suppressed', () => {
+test('a thread with no task is counted too (rule changed 2026-12-11)', () => {
+  // Was: "no task, no budget". Measured 2026-12-11, three agents exchanged 78
+  // messages that read "@someone" in a thread carrying no task id, because the
+  // guard returned early on a missing task. The chain is the thread.
   const { hub, delivered, messages } = makeEchoHub({ limit: 1 });
   messages.append({ room: 'team', from: 'yy', text: 'a', mentions: [], });
   messages.append({ room: 'team', from: 'ningyao', text: 'b', mentions: [] });
   hub.clearInFlight('yy', 'test');
   hub.say({ room: 'team', from: 'yy', text: '@宁瑶 c' });
-  assert.deepEqual(delivered, ['ningyao'], 'no task, no budget');
+  assert.deepEqual(delivered, [], 'a thread with no task still spends the budget');
+});
+
+test('a single agent reply in a quiet room is not an echo', () => {
+  // The count includes the message itself, so one reply is one turn: well
+  // under the default limit of six.
+  const { hub, delivered } = makeEchoHub({ limit: 6 });
+  hub.clearInFlight('yy', 'test');
+  hub.say({ room: 'team', from: 'yy', text: '@宁瑶 刚跑完，结果在工作台' });
+  assert.deepEqual(delivered, ['ningyao']);
 });
 
 /* ── timestamps and staleness ────────────────────────── */

@@ -26,37 +26,38 @@ const reply = (over) => checkReply({
   ...over,
 });
 
-/* ── deep replies have no delivery path without an explicit @ ── */
+/* ── deep replies: the agent is told, not rewritten ── */
 
-test('a deep reply with no mention gets one prepended, and says why', () => {
+test('a deep reply with no mention is warned, and its text is left alone', () => {
   const r = reply({ depth: DEFAULT_DEPTH_LIMIT });
-  assert.equal(r.text, '@ningyao\n结论：通了。');
-  assert.equal(r.fixed.rule, 'reply-depth-needs-mention');
-  assert.equal(r.fixed.added, 'ningyao');
-  assert.equal(r.fixed.depth, DEFAULT_DEPTH_LIMIT);
-  assert.match(r.fixed.why, /不再唤醒/);
+  assert.equal(r.text, '结论：通了。', 'the rule must not decide who gets woken');
+  assert.equal(r.fixed, null);
+  const w = r.warnings.find((x) => x.rule === 'reply-depth-needs-mention');
+  assert.ok(w, 'the agent still needs to know delivery will not happen on its own');
+  assert.equal(w.recipient, 'ningyao');
+  assert.match(w.why, /自己.*@/);
 });
 
-test('a deep reply that already names the recipient is left alone', () => {
+test('a deep reply that already names the recipient is not warned', () => {
   const r = reply({ text: '@ningyao 结论：通了。', depth: 11 });
   assert.equal(r.text, '@ningyao 结论：通了。');
-  assert.equal(r.fixed, null);
+  assert.deepEqual(r.warnings.filter((w) => w.rule === 'reply-depth-needs-mention'), []);
 });
 
 test('a display name counts as addressing the recipient', () => {
   const r = reply({ text: '@宁瑶 结论：通了。', depth: 11 });
-  assert.equal(r.fixed, null, 'the resolver maps 宁瑶 back to ningyao');
+  assert.deepEqual(r.warnings.filter((w) => w.rule === 'reply-depth-needs-mention'), []);
 });
 
-test('a shallow reply needs nothing: the reply button still wakes the author', () => {
+test('a shallow reply says nothing: the reply button still wakes the author', () => {
   const r = reply({ depth: DEFAULT_DEPTH_LIMIT - 1 });
   assert.equal(r.fixed, null);
-  assert.equal(r.text, '结论：通了。');
+  assert.deepEqual(r.warnings.filter((w) => w.rule === 'reply-depth-needs-mention'), []);
 });
 
-test('answering the operator never gets an @ added on their behalf', () => {
+test('answering the operator never warns about addressing them', () => {
   const r = reply({ depth: 9, source: { id: 100, from: 'human', text: '问一下' } });
-  assert.equal(r.fixed, null, 'a person is not woken by the hub; the @ would be noise');
+  assert.deepEqual(r.warnings.filter((w) => w.rule === 'reply-depth-needs-mention'), []);
 });
 
 test('a reply with no resolvable source is not touched', () => {
@@ -94,12 +95,14 @@ test('noWake skips both the mention fix and the length warning', () => {
   assert.ok(r.text.startsWith('⚠️ 处理失败'), 'text passes through untouched');
 });
 
-/* ── the fixed text is what actually gets stored ── */
+/* ── the stored text is exactly what the agent wrote ── */
 
-test('the prepended @ is what the mentions resolver reads', () => {
-  // The fix writes into the text, not into a mentions array: hub.reply resolves
-  // mentions from the text, so one change is enough and there is no second
-  // source of truth to drift.
-  const r = reply({ depth: 11 });
-  assert.deepEqual(createMentionResolver(AGENTS)(r.text), ['ningyao']);
+test('the check never rewrites the message; addressing stays the agent decision', () => {
+  // The old rule prepended @recipient here. Two separate incidents proved that
+  // deciding who gets woken is not the rule's call: a failure notice re-woke
+  // its author 45 times (2026-12-09), and three agents exchanged 78 "@someone 。"
+  // messages (2026-12-11) each auto-addressed by this line.
+  const r = reply({ text: '本线程结束，不再回执。', depth: 33 });
+  assert.equal(r.text, '本线程结束，不再回执。');
+  assert.deepEqual(createMentionResolver(AGENTS)(r.text), [], 'nothing is addressed');
 });

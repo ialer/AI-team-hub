@@ -55,23 +55,33 @@ export function checkReply({
   // 25 s intervals until the connector was stopped. A notice is not a turn.
   if (noWake) return { text: out, fixed: null, warnings: [] };
 
-  // 1. Past the depth limit the reply button stops waking the author. Measured
-  //    2026-12-09: the hub logged "no implicit wake for ningyao: reply chain 11
-  //    deep (limit 3)" a dozen times in one evening — the message was stored,
-  //    the quote rendered, and nobody was called. In that range an explicit @
-  //    is not a formality, it is the only delivery path.
+  // 1. Past the depth limit the reply button stops waking the author, so the
+  //    agent should address them explicitly. Measured 2026-12-09: the hub
+  //    logged "no implicit wake for ningyao: reply chain 11 deep (limit 3)" a
+  //    dozen times in one evening — stored, quoted, delivered nowhere.
+  //
+  //    Warned, never rewritten. The first version prepended @recipient itself,
+  //    which turned two separate incidents into infinite loops:
+  //      2026-12-09  a failure notice re-woke its author 45 times
+  //      2026-12-11  three agents exchanged 78 "@someone 。" messages, each one
+  //                  auto-addressed by this rule, until a person stopped it
+  //    Ningyao diagnosed it herself (#1287): "even when I write 静默, you still
+  //    get woken, because the connector adds @ by rule, not because I replied".
+  //    Adding an address decides who gets woken — that decision belongs to the
+  //    agent that wrote the message, not to a rule.
   const recipient = source && source.from && source.from !== 'human' ? source.from : null;
   if (recipient && depth >= limit) {
     const addressed = createMentionResolver(agents)(out).includes(recipient);
     if (!addressed) {
-      out = '@' + recipient + '\n' + out;
-      fixed = {
+      warnings.push({
         rule: 'reply-depth-needs-mention',
-        added: recipient,
         depth,
         limit,
-        why: '回复深度 ' + depth + ' 超过上限 ' + limit + '，回复按钮在这个深度不再唤醒对方，已在首行补 @' + recipient,
-      };
+        recipient,
+        why:
+          '回复深度 ' + depth + ' 超过上限 ' + limit + '，回复按钮在这个深度不再唤醒对方；' +
+          '若确实要 ' + recipient + ' 看到，请自己在正文里 @ 它',
+      });
     }
   }
 

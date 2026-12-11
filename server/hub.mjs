@@ -270,6 +270,12 @@ export class Hub {
     // A failure notice is visible but never a turn. Measured 2026-12-09:
     // error replies re-woke their source author 45 times at 25 s intervals.
     if (message && message.noWake) return new Set();
+    // Addressing is not content: "@ningwei 。" delivers nothing, and waking a
+    // colleague to receive nothing is how a two-agent loop starts.
+    if (this.isEmptyReply(message)) {
+      this.log.line(`no wake for msg ${message.id}: nothing but addresses and punctuation`);
+      return new Set();
+    }
     // Two agents answering each other with nothing new is not a conversation.
     // Measured 2026-12-03: six consecutive "待命" round-trips inside one task,
     // zero progress, every turn paid for. A human turn resets the count.
@@ -336,28 +342,90 @@ export class Hub {
   }
 
   /**
-   * Has this task turned into agents answering themselves?
+   * Has this thread turned into agents answering themselves?
    *
-   * Counts the agent turns since the last human message in the same task. The
-   * limit is deliberately blunt: a healthy exchange between two agents either
-   * produces an artifact or gets a person's attention before it gets this far.
+   * Counts the agent turns between this message and the last human message,
+   * walking the reply chain. The limit is deliberately blunt: a healthy
+   * exchange between two agents either produces an artifact or gets a person's
+   * attention before it gets this far.
+   *
+   * The first version began with `if (!message.taskId) return false`, so a
+   * thread without a task was never counted at all. Measured 2026-12-11: three
+   * agents exchanged 78 messages that were nothing but "@someone", because
+   * their thread carried no task id. The chain is the thread; a task id is only
+   * an optional label on it.
    */
   isEcho(message) {
-    if (!message.taskId) return false;
     if (message.from === 'human') return false;
     const limit = this.config.maxAgentTurnsWithoutHuman ?? 6;
     if (!limit) return false;
 
-    const inTask = this.messages.all().filter((m) => m.taskId === message.taskId);
-    let turns = 0;
-    for (let i = inTask.length - 1; i >= 0; i--) {
-      if (inTask[i].from === 'human') break;
-      turns++;
-    }
+    const turns = this.agentTurnsSinceHuman(message);
     if (turns < limit) return false;
-    this.log.line(`suppressed echo: task ${message.taskId} has ${turns} agent turns without a human`);
-    this.events.emit('echo', { taskId: message.taskId, turns, limit, message });
+    this.log.line(
+      `suppressed echo: ${turns} agent turns without a human (task ${message.taskId || '-'}, msg ${message.id})`,
+    );
+    this.events.emit('echo', { taskId: message.taskId || null, turns, limit, message });
     return true;
+  }
+
+  /**
+   * Agent turns between this message and the last human one, inclusive.
+   *
+   * Two ways to count, and the larger wins, because a thread can be recorded
+   * two ways and neither is present in every case:
+   *
+   *   chain  — walk replyTo back to the last human message. This is what a real
+   *            connector reply produces (hub.reply always sets replyTo).
+   *   task   — count agent messages after the last human message with the same
+   *            taskId. Covers messages that carry a task but no replyTo.
+   *
+   * A thread with neither used to count as zero, so three agents exchanged 78
+   * messages reading "@someone" (measured 2026-12-11). Counting the message
+   * itself as one turn means a lone agent reply never looks like a loop.
+   */
+  agentTurnsSinceHuman(message) {
+    // chain
+    let chain = 0;
+    let cur = message;
+    const seen = new Set();
+    while (cur && chain < 200) {
+      if (cur.from === 'human') break;
+      chain++;
+      if (cur.id != null) {
+        if (seen.has(cur.id)) break;
+        seen.add(cur.id);
+      }
+      cur = cur.replyTo ? this.messages.find(cur.replyTo) : null;
+    }
+
+    // task
+    let task = 0;
+    if (message.taskId) {
+      const inTask = this.messages.all().filter((m) => m.taskId === message.taskId);
+      for (let i = inTask.length - 1; i >= 0; i--) {
+        if (inTask[i].from === 'human') break;
+        task++;
+      }
+    }
+
+    return Math.max(chain, task);
+  }
+
+  /**
+   * A reply that says nothing but still carries an address.
+   *
+   * Measured 2026-12-11: messages of the form "@ningwei 。" — the agent was
+   * woken with nothing new to say and answered with the address alone, which
+   * woke the other side, which answered the same way. Addressing is not
+   * content; without content there is nothing to deliver.
+   */
+  isEmptyReply(message) {
+    if (!message || message.from === 'human') return false;
+    const stripped = String(message.text || '')
+      .replace(/@[\p{L}\p{N}_-]+/gu, '')
+      .replace(/[\s\p{P}\p{S}]/gu, '');
+    return stripped.length < 2;
   }
 
   /** Connector path: hand the payload to a live WebSocket, else queue it. */

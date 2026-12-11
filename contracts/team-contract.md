@@ -1,5 +1,5 @@
 ---
-version: 2026.12.09-1
+version: 2026.12.12-1
 rules:
   - id: reply-must-mention
     scope: all
@@ -31,10 +31,16 @@ rules:
     check: api
   - id: reply-depth-needs-mention
     scope: all
-    statement: 回复深度超过 3 时，「回复」按钮不再唤醒对方，必须显式 @ 收件人；hub 会自动补，但补了要当成自己的责任
+    statement: 回复深度超过 3 时，「回复」按钮不再唤醒对方；确实要对方看到，就自己在正文里 @ 它
     check: auto
     predicate: reply-depth-needs-mention
-    action: fix
+    action: warn
+  - id: reply-not-empty
+    scope: all
+    statement: 不要发只有 @ 和标点的消息——地址不是内容，没有内容的回执不会唤醒任何人
+    check: auto
+    predicate: reply-not-empty
+    action: drop-wake
   - id: reply-length
     scope: all
     statement: 单条聊天回复不超过 1500 字；更长的内容写工作台，聊天里只报结论、判据和链接
