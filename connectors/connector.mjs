@@ -260,7 +260,11 @@ async function main() {
   const localVersion = (() => {
     const out = { head: null, startedAt: Date.now() };
     try {
-      const root = path.resolve(path.dirname(new URL(import.meta.url).pathname.replace(/^\/([A-Za-z]:)/, '$1')), '..');
+      // HERE is already path.dirname(fileURLToPath(import.meta.url)). Building it
+      // from URL.pathname breaks on any path with a non-ASCII segment: the name
+      // arrives percent-encoded, so D:\ai\项目\... never resolved and the version
+      // read as "unknown" (measured 2026-12-12).
+      const root = path.resolve(HERE, '..');
       const headFile = path.join(root, '.git', 'HEAD');
       const head = fs.readFileSync(headFile, 'utf8').trim();
       if (head.startsWith('ref: ')) {
